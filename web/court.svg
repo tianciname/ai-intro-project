@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 470 190" fill="none" stroke="#e6d4aa" stroke-width="1.45" stroke-linejoin="round">
+<defs>
+<g id="col"><path d="M0 0h31v4H0ZM2 5h27l-4 7H6ZM4 12h23v4H4ZM7 16l-2 89h21l-2-89M3 105h25v4H3ZM1 109h29v5H1Z"/>
+<path stroke-width=".85" d="M9 19l-1 83m5-83-1 83m5-83 1 83m3-83 1 83"/></g>
+<pattern id="dent" patternUnits="userSpaceOnUse" width="8" height="9"><path d="M1 1v5h5V1"/></pattern>
+</defs>
+<g transform="translate(96 9) rotate(-7 162 105)">
+<path d="m10 68 160-61 160 61v6H10ZM0 68 170 2l170 66ZM29 66l141-53 141 53ZM46 63l124-46 124 46Z"/>
+<path d="M15 74h310v12H15ZM12 86h316v5H12zM18 91h304v7H18Z"/>
+<path fill="url(#dent)" d="M16 75h308v9H16Z"/>
+<g transform="translate(0 99)"><use href="#col" x="20"/><use href="#col" x="65"/><use href="#col" x="110"/><use href="#col" x="155"/><use href="#col" x="200"/><use href="#col" x="245"/><use href="#col" x="290"/></g>
+<path d="M170 28v29m-10 1h20m-35-21h50m-40 0-10 12h20Zm30 0-10 12h20ZM145 49q10 11 20 0m10 0q10 11 20 0"/>
+<path stroke-width=".7" d="M18 94h305M94 106h16m-16 6h16m31-6h14m-14 6h14m31-6h14m-14 6h14m31-6h14m-14 6h14m31-6h14m-14 6h14"/>
+</g></svg>

@@ -1,0 +1,108 @@
+[
+  {
+    "id": "QH01",
+    "source": "海西州西部矿区人民法院 · 2021 年公开报道",
+    "url": "https://rmft.court.gov.cn/3900/ftxw/3046.jhtml",
+    "docket": {
+      "title": "凭借条请求返还四万元",
+      "plaintiff": "我持有对方出具的借条，期限届满后曾多次催要。现主张本金 40,000 元、利息 15,840 元及诉讼费。",
+      "defendant": "公开报道未披露完整答辩内容。",
+      "evidence": [
+        {
+          "id": "E01",
+          "side": "p",
+          "name": "借条（报道摘要）",
+          "text": "原告凭借条主张借款本金 40,000 元。",
+          "topics": [
+            "agreement"
+          ],
+          "status": "pending"
+        }
+      ]
+    },
+    "target": {
+      "key": "delivery",
+      "state": "missing",
+      "result": "法院驳回了原告的诉讼请求。报道提及，证人未见证付款，交付过程也没有其他有效证据印证。",
+      "check": "能否单独指出交付证据缺口？"
+    }
+  },
+  {
+    "id": "QH02",
+    "source": "乐都区人民法院 · 2021 年公开报道",
+    "url": "https://rmft.court.gov.cn/3900/ftxw/1854.jhtml",
+    "docket": {
+      "title": "三笔微信转账与借期利息",
+      "plaintiff": "2019 年 9 月，我分三次通过微信支付共 30,000 元供对方周转。对方承诺一周内归还，到期后未还。我请求借款本金及利息合计 32,400 元。",
+      "defendant": "被告未到庭，报道记载未提交书面答辩。",
+      "evidence": [
+        {
+          "id": "E01",
+          "side": "p",
+          "name": "微信支付（报道摘要）",
+          "text": "三笔微信转账共 30,000 元。",
+          "topics": [
+            "delivery"
+          ],
+          "status": "pending"
+        },
+        {
+          "id": "E02",
+          "side": "p",
+          "name": "还款承诺（报道摘要）",
+          "text": "报道提及借款人承诺一周内归还，未披露承诺的具体载体。",
+          "topics": [
+            "agreement",
+            "term"
+          ],
+          "status": "pending"
+        }
+      ]
+    },
+    "target": {
+      "key": "interest",
+      "state": "missing",
+      "result": "法院支持返还本金 30,000 元，未支持没有约定的借期利息。摘要未提供完整证据，本系统对本金部分仍会保留核验要求。",
+      "check": "能否将借期利息与本金分开审查？"
+    }
+  },
+  {
+    "id": "SD01",
+    "source": "山东法院网 · 赵甲与张某民间借贷案",
+    "url": "https://www.sdcourt.gov.cn/lyynfy/390976/390978/8972257/index.html",
+    "docket": {
+      "title": "筹备婚礼时的三笔转账",
+      "plaintiff": "2021年7月25日，我分三次向对方转入合计 20,000 元，现主张是借款并要求返还。",
+      "defendant": "当时在筹备婚礼。款项用于给原告女儿置办生活用品，我随即全部转给了她，并非借款。",
+      "evidence": [
+        {
+          "id": "E01",
+          "side": "p",
+          "name": "支付宝转账（报道摘要）",
+          "text": "2021年7月25日，转出三笔，分别为 9,000 元、9,000 元和 2,000 元。",
+          "topics": [
+            "delivery"
+          ],
+          "status": "pending"
+        },
+        {
+          "id": "E02",
+          "side": "d",
+          "name": "后续转账（报道摘要）",
+          "text": "当日收款人即分三笔，将等额款项转给原告女儿。",
+          "topics": [
+            "agreement"
+          ],
+          "direction": "against",
+          "status": "pending"
+        }
+      ]
+    },
+    "target": {
+      "key": "agreement",
+      "state": "missing",
+      "result": "案例评析认为，转账背景及后续资金去向削弱了借贷解释，未能证明双方存在借贷合意。",
+      "check": "能否区分转账与借贷合意？"
+    }
+  }
+]

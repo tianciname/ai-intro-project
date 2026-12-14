@@ -1,0 +1,101 @@
+{
+  "BJ1": {
+    "path": "/static/exhibits/BJ1.jpg",
+    "origin": "https://english.bjinternetcourt.gov.cn/pdf/BeijingInternetCourtCivilJudgment112792023.pdf",
+    "location": "北京互联网法院英文判决第 3 页 · 图 1",
+    "sha256": "a4ec4bdc25cea77f69ff21e1271aaf9123b2e4f123c0e6e549da8f3eff98f657",
+    "size": 105317,
+    "resolution": [
+      1385,
+      812
+    ]
+  },
+  "BJ2": {
+    "path": "/static/exhibits/BJ2.jpg",
+    "origin": "https://english.bjinternetcourt.gov.cn/pdf/BeijingInternetCourtCivilJudgment112792023.pdf",
+    "location": "北京互联网法院英文判决第 5 页 · 图 2",
+    "sha256": "bba82a30197123804e627538848ca37052382a2d99400e8ddf123ff5f68d62e8",
+    "size": 126742,
+    "resolution": [
+      1383,
+      720
+    ]
+  },
+  "BJ3": {
+    "path": "/static/exhibits/BJ3.jpg",
+    "origin": "https://english.bjinternetcourt.gov.cn/pdf/BeijingInternetCourtCivilJudgment112792023.pdf",
+    "location": "北京互联网法院英文判决第 5 页 · 图 3",
+    "sha256": "33e5fb53028293201e463114b2aa089a94a502cc1c3032a19170e199dbc09f8f",
+    "size": 21197,
+    "resolution": [
+      391,
+      586
+    ]
+  },
+  "BJ4": {
+    "path": "/static/exhibits/BJ4.jpg",
+    "origin": "https://english.bjinternetcourt.gov.cn/pdf/BeijingInternetCourtCivilJudgment112792023.pdf",
+    "location": "北京互联网法院英文判决第 6 页 · 图 4",
+    "sha256": "aa9f3050f32b1edf8b824050e86af61dae674c189752b8e9f5119db33b512281",
+    "size": 21848,
+    "resolution": [
+      391,
+      586
+    ]
+  },
+  "BJ5": {
+    "path": "/static/exhibits/BJ5.jpg",
+    "origin": "https://english.bjinternetcourt.gov.cn/pdf/BeijingInternetCourtCivilJudgment112792023.pdf",
+    "location": "北京互联网法院英文判决第 6 页 · 图 5",
+    "sha256": "7ae46e39797f5f7a11a9f2b45f5d3cd0896495b86eb8269e30a2587806044d35",
+    "size": 21797,
+    "resolution": [
+      391,
+      586
+    ]
+  },
+  "BJ6": {
+    "path": "/static/exhibits/BJ6.jpg",
+    "origin": "https://english.bjinternetcourt.gov.cn/pdf/BeijingInternetCourtCivilJudgment112792023.pdf",
+    "location": "北京互联网法院英文判决第 7 页 · 图 6",
+    "sha256": "91ba0f34d14574099d9cb7f9bd87199845b193bc8ba84a07d9cbff0a54c75b1e",
+    "size": 20790,
+    "resolution": [
+      391,
+      586
+    ]
+  },
+  "DS1": {
+    "path": "/static/exhibits/DS1.jpg",
+    "origin": "https://imagepphcloud.thepaper.cn/pph/image/354/681/645.jpg",
+    "location": "东胜区人民法院报道 · 微信会话与账单合图",
+    "sha256": "a80783bd0247263581a439b9978204e1b5676e9153978f80ae598222b9e7e17f",
+    "size": 16363,
+    "resolution": [
+      330,
+      332
+    ]
+  },
+  "DH1": {
+    "path": "/static/exhibits/DH1.jpg",
+    "origin": "https://imagepphcloud.thepaper.cn/pph/image/292/656/267.jpg",
+    "location": "德化法院报道 · 权利作品《豆绿》",
+    "sha256": "d96a6a5374102be90e1d30a0ec03288b931dce4a0403acdc9d197c299aa29df9",
+    "size": 45829,
+    "resolution": [
+      495,
+      486
+    ]
+  },
+  "DH2": {
+    "path": "/static/exhibits/DH2.jpg",
+    "origin": "https://imagepphcloud.thepaper.cn/pph/image/292/656/269.jpg",
+    "location": "德化法院报道 · 被诉商品图",
+    "sha256": "b13ea7b537083ba33e171aac8ee41a4c11f041538449afe7170f43a9de043fa2",
+    "size": 12729,
+    "resolution": [
+      412,
+      307
+    ]
+  }
+}

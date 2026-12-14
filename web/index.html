@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>听讼 · 交互式模拟法庭</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/studio.css">
+<link rel="icon" href="/static/mark.svg">
+<script defer src="/static/app.js"></script>
+<script defer src="/static/desk.js"></script>
+<script defer src="/static/live.js"></script>
+<script defer src="/static/controls.js"></script>
+</head>
+<body>
+<div id="shell">
+  <div class="rail">
+    <a aria-label="听讼模拟法庭" class="identity" href="#desk"><img src="/static/mark.svg" alt=""><div>听讼<small>模拟法庭</small></div></a>
+    <button data-act="new" class="newFile">＋　新建案件</button>
+    <nav aria-label="主导航"><a href="#desk">模拟庭审</a><a href="#cases">真实案例</a><a href="#laws">法规索引</a></nav>
+    <div id="steps"></div>
+    <div class="railFoot"><button data-act="settings" id="mode">模型设置</button><button data-act="help" id="guide">使用帮助</button></div>
+  </div>
+  <main id="main"><p class="loading">正在载入案卷…</p></main>
+</div>
+<dialog id="dialog"></dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>
