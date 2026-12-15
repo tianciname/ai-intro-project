@@ -52,7 +52,8 @@ def snapshot(room, versions):
         "docket": room.case.model_dump(mode="json"), "seat": room.seat,
         "plan": room.plan, "events": room.events, "revision": room.index,
         "result": room.final, "material_versions": versions,
-        "adaptive_limit": room.adaptive_limit, "debate_decisions": room.debate_decisions,
+        "adaptive": room.adaptive, "max_rounds": room.max_rounds,
+        "debate_decisions": room.debate_decisions,
     }
 
 
@@ -61,7 +62,8 @@ def restore(run_id, data):
     room.events = data["events"]
     room.index = data["revision"]
     room.final = data["result"]
-    room.adaptive_limit = data.get("adaptive_limit")
+    room.adaptive = data.get("adaptive", data.get("adaptive_limit") is not None)
+    room.max_rounds = data.get("max_rounds", data.get("adaptive_limit"))
     room.debate_decisions = data.get("debate_decisions", [])
     return room
 
@@ -102,9 +104,10 @@ def start_run(case_id: str, data: StartRun, user=Depends(current_user)):
         docket = Docket.model_validate(case["docket"])
         categories = {evidence.category for evidence in docket.evidence}
         roles = [role for role in ("witness", "expert") if role in categories]
-        limit = data.rounds or 4
-        room = Room(docket, case["seat"], schedule(limit, roles),
-                    adaptive_limit=limit if data.rounds is None else None)
+        adaptive = data.rounds is None
+        limit = None if adaptive else data.rounds
+        room = Room(docket, case["seat"], schedule(1 if adaptive else limit, roles),
+                    adaptive=adaptive, max_rounds=limit)
         materials = db.execute("""
             SELECT id,version,evidence_code FROM court_materials
             WHERE case_id=%s AND version>0
@@ -193,7 +196,7 @@ def advance_run(case_id: str, run_id: str, data: RunMove, user=Depends(current_u
             raise HTTPException(409, "本次庭审使用的模型已变更，请恢复原配置或新建庭审。")
         if step["role"] != room.seat or data.auto_play:
             provider = Provider(server=True)
-        if room.adaptive_limit:
+        if room.adaptive:
             moderator = Provider(server=True)
     try:
         room.advance(Move(revision=data.revision, speech=data.speech, topic=data.topic, provider=provider),

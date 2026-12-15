@@ -375,7 +375,7 @@ async function openCase(id) {
   const saved = state.case;
   const consent = el("input", {name: "consent", type: "checkbox"});
   const model = state.config.model;
-  const modes = [["auto", "由法官决定（模拟上限 4 轮）"], ["1", "模拟对照：1 轮"],
+  const modes = [["auto", "由法官决定（不限轮数）"], ["1", "模拟对照：1 轮"],
     ["2", "模拟对照：2 轮"], ["3", "模拟对照：3 轮"], ["4", "模拟对照：4 轮"]];
   let starting = false;
   async function startHearing(data, automatic) {

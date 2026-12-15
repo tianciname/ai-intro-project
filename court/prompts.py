@@ -127,20 +127,23 @@ def _expand(keys, plan, source_roles=()):
         plan.append(_turn(name, side=side or None))
 
 
+def round_plan(number):
+    """排一轮辩论。法官决定继续时，按同样的顺序再排一轮。"""
+    debate = _procedure(document()["sequence"]["round"])
+    order = debate["order"][(number - 1) % len(debate["order"])]
+    phase = debate["phase_template"].format(round=number)
+    return [dict(role=role, phase=phase, action=debate["action"],
+                 instruction=debate["instruction"].format(round=number)) for role in order]
+
+
 def schedule(rounds, source_roles=()):
     """按配置排出回合：开庭、法庭调查、若干轮辩论、最后陈述、评议。"""
     sequence = document()["sequence"]
     plan = []
     _expand(sequence["opening"], plan, source_roles)
     _expand(sequence.get("investigation", []), plan, source_roles)
-    debate = _procedure(sequence["round"])
-    for index in range(rounds):
-        number = index + 1
-        order = debate["order"][(number - 1) % len(debate["order"])]
-        phase = debate["phase_template"].format(round=number)
-        for role in order:
-            plan.append(dict(role=role, phase=phase, action=debate["action"],
-                             instruction=debate["instruction"].format(round=number)))
+    for number in range(1, rounds + 1):
+        plan.extend(round_plan(number))
     _expand(sequence["closing"], plan, source_roles)
     return plan
 

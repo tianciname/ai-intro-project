@@ -38,7 +38,7 @@ class AdaptiveHearingTest(unittest.TestCase):
         self.assertEqual(chat.call_count, 1)
 
     def test_no_open_issue_can_finish_after_both_sides_and_questions(self):
-        room = Room(DOCKET, "court", schedule(4), adaptive_limit=4)
+        room = Room(DOCKET, "court", schedule(4), adaptive=True, max_rounds=4)
         with patch("court.live.decide", side_effect=lambda events, findings, limit, provider: decide(events, [], limit)):
             while not room.final:
                 room.advance(Move(revision=room.index))
@@ -51,7 +51,7 @@ class AdaptiveHearingTest(unittest.TestCase):
                                          if event["role"] != "clerk" and not event.get("procedural")]))
 
     def test_judge_reopens_next_debate_on_a_valid_focus(self):
-        room = Room(DOCKET, "court", schedule(4), adaptive_limit=4)
+        room = Room(DOCKET, "court", schedule(4), adaptive=True, max_rounds=4)
         with patch("court.moderation.chat", return_value={"action": "continue", "focus": "agreement"}):
             while not room.debate_decisions:
                 room.advance(Move(revision=room.index), moderator=object())
@@ -60,6 +60,21 @@ class AdaptiveHearingTest(unittest.TestCase):
                          ("judge", "model", "agreement", "continue"))
         self.assertTrue(record["procedural"])
         self.assertEqual(room.view()["next"]["focus"], "agreement")
+
+    def test_unlimited_mode_opens_another_round_on_judge_request(self):
+        room = Room(DOCKET, "court", schedule(1), adaptive=True)
+        with patch("court.moderation.chat", return_value={"action": "continue", "focus": "agreement"}):
+            while not room.debate_decisions:
+                room.advance(Move(revision=room.index), moderator=object())
+        phases = [entry["phase"] for entry in room.plan]
+        self.assertIn("第 2 轮辩论", phases)
+        self.assertLess(phases.index("第 2 轮辩论"), phases.index("最后陈述"))
+        self.assertIsNone(room.max_rounds)
+
+    def test_no_cap_still_closes_when_arguments_repeat(self):
+        decision = decide(debate(1) + debate(2) + debate(3), [FINDING], None)
+        self.assertEqual(decision["action"], "review")
+        self.assertIn("连续两轮", decision["reason"])
 
     def test_fixed_mode_preserves_requested_round_count(self):
         room = Room(DOCKET, "court", schedule(2))

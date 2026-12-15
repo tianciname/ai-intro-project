@@ -126,7 +126,8 @@ class Room:
     touched: float = field(default_factory=monotonic)
     lock: Lock = field(default_factory=Lock)
     final: dict | None = None
-    adaptive_limit: int | None = None
+    adaptive: bool = False
+    max_rounds: int | None = None
     debate_decisions: list = field(default_factory=list)
     retriever: object = field(default=None, repr=False)
 
@@ -149,11 +150,21 @@ class Room:
         step = self.plan[self.index] if self.index < len(self.plan) else None
         return dict(id=self.id, revision=self.index, total=len(self.plan), next=step, seat=self.seat,
                     waiting=bool(step and step["role"] == self.seat), docket=self.case,
-                    events=list(self.events), result=self.final, adaptive=bool(self.adaptive_limit),
+                    events=list(self.events), result=self.final, adaptive=self.adaptive,
+                    max_rounds=self.max_rounds,
                     debated=len(completed_debates(self.events)))
 
+    def _open_round(self, number):
+        """在评议之前插入一轮辩论。judge 决定继续时才会扩张。"""
+        phase = f"第 {number} 轮辩论"
+        if any(entry["phase"] == phase for entry in self.plan):
+            return
+        at = next((index for index, entry in enumerate(self.plan)
+                   if entry["action"] in {"final", "review"}), len(self.plan))
+        self.plan = self.plan[:at] + prompts.round_plan(number) + self.plan[at:]
+
     def moderate(self, provider, require_model=False):
-        if not self.adaptive_limit or self.index >= len(self.plan):
+        if not self.adaptive or self.index >= len(self.plan):
             return
         step = self.plan[self.index]
         last = self.plan[self.index - 1]
@@ -165,7 +176,7 @@ class Room:
         applied = self.debate_decisions[-1]["rounds"] if self.debate_decisions else 0
         if not completed or applied == completed:
             return
-        arguments = (self.events, simulate(self.case)["findings"], self.adaptive_limit, provider)
+        arguments = (self.events, simulate(self.case)["findings"], self.max_rounds, provider)
         decision = decide(*arguments, require_model=True) if require_model else decide(*arguments)
         self.debate_decisions.append(decision)
         origin = "model" if decision["source"] == "agent" else "local"
@@ -176,17 +187,20 @@ class Room:
             tail = [entry for entry in self.plan[self.index:]
                     if entry["action"] in {"final", "review"}]
             self.plan = self.plan[:self.index] + tail
-        elif step["action"] == "debate":
+        else:
+            number = completed + 1
+            self._open_round(number)
             title = TOPICS[decision["focus"]].title
+            phase = f"第 {number} 轮辩论"
             self.plan = [entry | {
                 "focus": decision["focus"],
                 "instruction": f"{entry['instruction']} 本轮优先回应争点「{title}」。",
-            } if index >= self.index and entry["phase"] == step["phase"] else entry
+            } if index >= self.index and entry["phase"] == phase else entry
                 for index, entry in enumerate(self.plan)]
 
     def reconsider_after_evidence_change(self, moderator=None, require_model=False):
         """Re-evaluate a boundary when a fork changes the material at that point."""
-        if not self.adaptive_limit or not self.debate_decisions or self.index >= len(self.plan):
+        if not self.adaptive or not self.debate_decisions or self.index >= len(self.plan):
             return
         next_step = self.plan[self.index]
         last_step = self.plan[self.index - 1]
@@ -196,14 +210,10 @@ class Room:
         if next_step["action"] not in {"debate", "final", "review"} or \
                 next_step["phase"] == last_step["phase"]:
             return
-        phases = {f"第 {number} 轮辩论" for number in range(completed + 1, self.adaptive_limit + 1)}
-        roles = [role for role in ("witness", "expert")
-                 if role in {item.category for item in self.case.evidence}]
-        remainder = [entry for entry in schedule(self.adaptive_limit, roles)
-                     if entry["phase"] in phases] + \
-            [entry for entry in self.plan[self.index:]
-             if entry["action"] in {"final", "review"}]
-        self.plan = self.plan[:self.index] + remainder
+        # 新证据可能让法官从继续改判为收束，因此收回未开始的门槛外回合，重新主持。
+        closing = [entry for entry in self.plan[self.index:]
+                   if entry["action"] in {"final", "review"}]
+        self.plan = self.plan[:self.index] + closing
         self.debate_decisions.pop()
         self.moderate(moderator, require_model=require_model)
 

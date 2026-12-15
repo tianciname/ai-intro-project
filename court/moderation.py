@@ -34,7 +34,8 @@ def suggestion(provider, unresolved, recent, require_model=False):
         "公开发言": [{key: event[key] for key in ("role", "content", "topic", "refs", "laws")} for event in recent],
     }
     prompt = PERSONAS["judge"] + (
-        "本轮由你主持庭审，决定是否请双方继续辩论。请只判断程序安排，不给出实体结论。"
+        "本轮由你主持庭审，决定是否请双方继续辩论。轮数不限，由你根据争点是否已经查清决定，"
+        "不要为了凑轮次继续。请只判断程序安排，不给出实体结论。"
         "如果再多一轮能澄清卷内仍有分歧的事实，返回 JSON "
         '{"action":"continue","focus":"争点编号"}；如果还需要新材料才能推进，'
         '或辩论已充分，返回 {"action":"review","focus":null}。'
@@ -55,14 +56,15 @@ def suggestion(provider, unresolved, recent, require_model=False):
     return None
 
 
-def decide(events, findings, max_rounds, provider=None, require_model=False):
+def decide(events, findings, max_rounds=None, provider=None, require_model=False):
+    """max_rounds 为 None 时不设轮数上限，由法官按争点是否查清决定。"""
     rounds = completed_debates(events)
     count = len(rounds)
     unresolved = sorted((item for item in findings if item["state"] in UNRESOLVED),
                         key=lambda item: UNRESOLVED[item["state"]])
     record = {"rounds": count, "action": "review", "focus": None, "source": "rules"}
-    if count >= max_rounds:
-        return {**record, "reason": f"已完成 {count} 轮辩论，达到本次上限。仍有疑点的会在参考意见中保留。"}
+    if max_rounds and count >= max_rounds:
+        return {**record, "reason": f"已完成 {count} 轮辩论，达到本次模拟设置的上限。仍有疑点的会在参考意见中保留。"}
     if not unresolved:
         return {**record, "reason": "现有材料中没有需继续辩论的待核争点，进入评议。"}
     no_new = 0
