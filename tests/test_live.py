@@ -200,13 +200,17 @@ class ModelIntegration(unittest.TestCase):
         response = dict(speech="请核对借款。", topic="agreement", refs=[], laws=[], reply=None)
         try:
             for change in ({"speech":"参见 E99"}, {"refs":["E99"]}, {"laws":["C999"]}, {"speech":"第八十八条"},
-                           {"topic":"creation"}, {"reply":99}, {"speech":"<think>todo</think>"}, {"role":"clerk"}):
+                           {"topic":"creation"}, {"reply":99}, {"speech":"<think>todo</think>"}, {"speech":""}):
                 with patch("court.provider.chat", return_value=response | change):
                     with self.assertRaises(HTTPException) as err:
                         advance(state["id"], Move(revision=0, provider=Provider(model="test")))
                     self.assertEqual(err.exception.status_code, 502)
-            data = advance(state["id"], Move(revision=0))
-            self.assertEqual(data["revision"], 1)
+            # 多出的键只是模型附带的解释字段，忽略即可，不因此中断庭审。
+            with patch("court.provider.chat", return_value=response | {"note": "补充说明"}):
+                extra = advance(state["id"], Move(revision=0, provider=Provider(model="test")))
+            self.assertEqual(extra["events"][-1]["origin"], "model")
+            data = advance(state["id"], Move(revision=extra["revision"]))
+            self.assertEqual(data["revision"], 2)
             self.assertEqual(data["events"][-1]["origin"], "local")
         finally:
             close(state["id"])

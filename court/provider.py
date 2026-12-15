@@ -101,7 +101,7 @@ def validate_verdict(raw, valid_refs, valid_laws):
         raise ProviderError("法官未给出逐项模拟判决结果，请重试宣布判决。")
     result = []
     for entry in raw:
-        if not isinstance(entry, dict) or entry.keys() != {"claim", "outcome", "reason", "refs", "laws"}:
+        if not isinstance(entry, dict) or not {"claim", "outcome", "reason", "refs", "laws"} <= entry.keys():
             raise ProviderError("模拟判决结果格式有误，请重试。")
         claim, outcome, reason = (entry[key] for key in ("claim", "outcome", "reason"))
         if not (isinstance(claim, str) and 0 < len(claim.strip()) <= 200 and
@@ -220,8 +220,8 @@ def generate(provider, step, case, history, report, *, require_verdict=False, ra
     guide = GUIDE + (VERDICT_GUIDE if require_verdict else "")
     raw = chat(provider, PERSONAS[step["role"]] + "\n" + ROLE_STEPS.get(step["role"], "") + guide, ctx)
     required = {"topic", "speech", "refs", "laws", "reply"}
-    optional = {"basis", "verdict"} if require_verdict else {"basis"}
-    if not isinstance(raw, dict) or not required <= raw.keys() or raw.keys() - required - optional:
+    # 多出的键（模型偶尔附加解释字段）忽略即可，缺少必需键才视为结构错误。
+    if not isinstance(raw, dict) or not required <= raw.keys():
         raise ProviderError("模型发言结构不正确。请重试本轮。")
     content = raw.get("speech")
     if not isinstance(content, str) or not content.strip() or len(content) > 1600:
