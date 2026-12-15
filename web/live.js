@@ -117,26 +117,7 @@ function consent(){
   return confirm("本轮将使用 "+provider.model+"（"+host+"）。每次请求会发送双方陈述、材料摘录、相关法条、发言历史及对应角色背景和代理意见，可能产生费用。已确认脱敏并允许发送？");
 }
 async function begin(){
-  if(busy||active())return;
-  if(processing)return toast("正在等待上一次请求结束，请稍候。");
-  const c=clone(draft);
-  if(seat==="p"&&!c.plaintiff.trim())c.plaintiff="原告将在本人席位陈述。";
-  if(seat==="d"&&!c.defendant.trim())c.defendant="被告将在本人席位陈述。";
-  if(!c.plaintiff.trim()||!c.defendant.trim()){editFile();return}
-  if(result?.live&&!confirm("再次开庭会替换本轮庭审记录。请先导出需要保留的报告。继续吗？"))return;
-  if(provider&&!consent())return;
-  busy=true;stop();
-  try{
-    const baseline=await api("hearing",{...c,use_model:false});
-    const room=await api("live",{docket:c,seat,rounds});
-    beforeLive={draft:clone(draft),snapshot,result,previous,replayCase,view};
-    live=room;useAI=!!provider;liveError="";paused=false;replayCase=null;previous=null;pendingEvidence=[];
-    selectedTopic="";selectedRefs.clear();editText="";replyTo=0;
-    result={...baseline,events:room.events};snapshot=clone(room.docket);draft=clone(snapshot);view="record";focus="";
-    perspective=seat==="p"||seat==="d"?"party":seat;
-    render();
-  }finally{busy=false}
-  await pump();
+  window.location.assign("/");
 }
 function acceptState(state){
   live=state;draft=clone(state.docket);snapshot=clone(draft);focus="";cursor=state.events.length;

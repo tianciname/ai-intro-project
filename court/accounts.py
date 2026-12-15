@@ -1,0 +1,176 @@
+"""Account endpoints for the private workspace."""
+from hashlib import sha256
+import os
+import secrets
+import smtplib
+from email.message import EmailMessage
+from uuid import uuid4
+
+from argon2 import PasswordHasher
+from argon2.exceptions import VerificationError
+from fastapi import APIRouter, HTTPException, Request, Response
+from psycopg.errors import UniqueViolation
+from pydantic import ConfigDict, Field
+from redis.exceptions import RedisError
+
+from .schemas import Input
+from .storage import cache, database
+
+router = APIRouter(prefix="/api/account")
+hasher = PasswordHasher()
+dummy_hash = hasher.hash(secrets.token_urlsafe(24))
+COOKIE = "tingsong_session"
+WEEK = 7 * 86400
+
+
+class Email(Input):
+    email: str = Field(min_length=5, max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+
+
+class Credentials(Email):
+    model_config = ConfigDict(str_strip_whitespace=False, extra="forbid")
+    password: str = Field(min_length=12, max_length=128)
+
+
+class Reset(Input):
+    model_config = ConfigDict(str_strip_whitespace=False, extra="forbid")
+    token: str = Field(min_length=40, max_length=100)
+    password: str = Field(min_length=12, max_length=128)
+
+
+def digest(token):
+    return sha256(token.encode()).hexdigest()
+
+
+def rate_limit(request, action, maximum):
+    redis = cache()
+    if redis is None:
+        return
+    ip = request.client.host if request.client else "unknown"
+    key = f"court:rate:{action}:{digest(ip)}"
+    try:
+        with redis.pipeline() as pipe:
+            count, _ = pipe.incr(key).expire(key, 300, nx=True).execute()
+        if count > maximum:
+            raise HTTPException(429, "请求过于频繁，请稍后重试。")
+    except RedisError:
+        return
+
+
+def current_user(request: Request):
+    token = request.cookies.get(COOKIE, "")
+    if not token or len(token) > 100:
+        raise HTTPException(401, "请先登录。")
+    with database() as db:
+        account = db.execute("""
+            SELECT u.id, u.email FROM court_sessions s JOIN court_users u ON u.id=s.user_id
+            WHERE s.token_hash=%s AND s.expires_at > now()
+        """, (digest(token),)).fetchone()
+    if not account:
+        raise HTTPException(401, "登录已过期，请重新登录。")
+    return account
+
+
+def sign_in(db, user, request, response):
+    previous = request.cookies.get(COOKIE)
+    if previous and len(previous) <= 100:
+        db.execute("DELETE FROM court_sessions WHERE token_hash=%s", (digest(previous),))
+    db.execute("DELETE FROM court_sessions WHERE user_id=%s AND expires_at <= now()", (user["id"],))
+    token = secrets.token_urlsafe(32)
+    db.execute("INSERT INTO court_sessions VALUES (%s, %s, now() + interval '7 days')",
+               (digest(token), user["id"]))
+    secure = request.url.scheme == "https" or os.getenv("COURT_SECURE_COOKIES") == "1"
+    response.set_cookie(COOKIE, token, max_age=WEEK, httponly=True, secure=secure, samesite="lax")
+    return {"id": user["id"], "email": user["email"]}
+
+
+@router.post("/register", status_code=201)
+def register(data: Credentials, request: Request, response: Response):
+    rate_limit(request, "register", 8)
+    user = {"id": uuid4().hex, "email": data.email.lower()}
+    try:
+        with database() as db:
+            db.execute("INSERT INTO court_users (id,email,password_hash) VALUES (%s,%s,%s)",
+                       (user["id"], user["email"], hasher.hash(data.password)))
+            return sign_in(db, user, request, response)
+    except UniqueViolation:
+        raise HTTPException(409, "该邮箱已注册，请登录。") from None
+
+
+@router.post("/login")
+def login(data: Credentials, request: Request, response: Response):
+    rate_limit(request, "login", 20)
+    with database() as db:
+        user = db.execute("SELECT id,email,password_hash FROM court_users WHERE email=%s",
+                          (data.email.lower(),)).fetchone()
+        try:
+            hasher.verify(user["password_hash"] if user else dummy_hash, data.password)
+        except VerificationError:
+            raise HTTPException(401, "邮箱或密码错误。") from None
+        if not user:
+            raise HTTPException(401, "邮箱或密码错误。")
+        if hasher.check_needs_rehash(user["password_hash"]):
+            db.execute("UPDATE court_users SET password_hash=%s WHERE id=%s",
+                       (hasher.hash(data.password), user["id"]))
+        return sign_in(db, user, request, response)
+
+
+@router.get("/me")
+def me(request: Request):
+    return current_user(request)
+
+
+@router.post("/logout")
+def logout(request: Request, response: Response):
+    token = request.cookies.get(COOKIE)
+    if token and len(token) <= 100:
+        with database() as db:
+            db.execute("DELETE FROM court_sessions WHERE token_hash=%s", (digest(token),))
+    response.delete_cookie(COOKIE)
+    return {"ok": True}
+
+
+@router.post("/forgot")
+def forgot(data: Email, request: Request):
+    rate_limit(request, "forgot", 6)
+    host = os.getenv("COURT_SMTP_HOST")
+    sender = os.getenv("COURT_SMTP_FROM")
+    if not host or not sender:
+        raise HTTPException(503, "找回密码尚未配置邮件服务。")
+    with database() as db:
+        user = db.execute("SELECT id,email FROM court_users WHERE email=%s", (data.email.lower(),)).fetchone()
+        if user:
+            token = secrets.token_urlsafe(32)
+            db.execute("DELETE FROM court_password_resets WHERE user_id=%s", (user["id"],))
+            db.execute("INSERT INTO court_password_resets VALUES (%s,%s,now()+interval '30 minutes')",
+                       (digest(token), user["id"]))
+    if user:
+        message = EmailMessage()
+        message["From"], message["To"], message["Subject"] = sender, user["email"], "听讼 · 重设密码"
+        origin = (os.getenv("COURT_PUBLIC_URL") or str(request.base_url)).rstrip("/")
+        message.set_content(f"请在 30 分钟内打开 {origin}/#reset={token} 重设密码。")
+        try:
+            with smtplib.SMTP(host, int(os.getenv("COURT_SMTP_PORT", "587")), timeout=10) as smtp:
+                smtp.starttls()
+                if os.getenv("COURT_SMTP_USER"):
+                    smtp.login(os.environ["COURT_SMTP_USER"], os.environ["COURT_SMTP_PASSWORD"])
+                smtp.send_message(message)
+        except (OSError, smtplib.SMTPException):
+            # Return the same response for existing and unknown accounts.
+            pass
+    return {"ok": True}
+
+
+@router.post("/reset")
+def reset(data: Reset, request: Request):
+    rate_limit(request, "reset", 10)
+    with database() as db:
+        record = db.execute("""
+            DELETE FROM court_password_resets WHERE token_hash=%s AND expires_at>now() RETURNING user_id
+        """, (digest(data.token),)).fetchone()
+        if not record:
+            raise HTTPException(400, "此重设链接无效或已过期。")
+        db.execute("UPDATE court_users SET password_hash=%s WHERE id=%s",
+                   (hasher.hash(data.password), record["user_id"]))
+        db.execute("DELETE FROM court_sessions WHERE user_id=%s", (record["user_id"],))
+    return {"ok": True}
