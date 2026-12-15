@@ -12,6 +12,7 @@ from pydantic import Field, ValidationError
 from .hearing import simulate, ROLES
 from .law import TOPICS
 from .provider import Provider, ProviderError, chat, generate
+from .rag import EvidenceRetriever, retrieve_for_turn
 from .schemas import Docket, Input, Evidence
 
 router = APIRouter(prefix="/api")
@@ -21,6 +22,8 @@ class Start(Input):
     docket: Docket
     seat: Literal["p_lawyer", "d_lawyer", "p", "d", "court"]
     rounds: int = Field(default=2, ge=1, le=4)
+    rag: bool = True
+    case_id: str = Field(default="", max_length=40)
 
 
 class Move(Input):
@@ -120,21 +123,37 @@ def local_turn(case, step, history, report):
     return dict(content=speech, topic=focus["key"], refs=refs, laws=focus["laws"] if action!="answer" else [], reply=reply)
 
 
+def _trace_summary(bundle: dict | None) -> dict | None:
+    if not bundle:
+        return None
+    laws = [{"code": x["code"], "title": f"{x['title']} 第{x['number']}条", "score": x["score"]} for x in bundle.get("laws", [])]
+    chunks = [{"chunk_id": x["chunk_id"], "name": x["name"], "score": x["score"]} for x in bundle.get("evidence_chunks", [])]
+    cases = [{"id": x["id"], "title": x["title"], "score": x["score"]} for x in bundle.get("cases", [])]
+    if not (laws or chunks or cases):
+        return None
+    return {"mode": bundle.get("mode", "bm25"), "laws": laws, "chunks": chunks, "cases": cases}
+
+
 @dataclass
 class Room:
     case: Docket
     seat: str
     plan: list
+    rag_enabled: bool = True
+    case_id: str = ""
     id: str = field(default_factory=lambda:secrets.token_urlsafe(24))
     events: list = field(default_factory=list)
     index: int = 0
     touched: float = field(default_factory=monotonic)
     lock: Lock = field(default_factory=Lock)
     final: dict | None = None
+    evidence_retriever: EvidenceRetriever = field(default_factory=EvidenceRetriever)
 
     def __post_init__(self):
         self.case = self.case.model_copy(update={"use_model":False})
-        self.clerk(f"案卷《{self.case.title}》已登记，庭前材料 {len(self.case.evidence)} 份。按发言顺序记录。","开庭")
+        self.evidence_retriever.add_evidence(self.case.evidence)
+        rag_note = "（已开启 RAG 混合检索）" if self.rag_enabled else "（未开启 RAG）"
+        self.clerk(f"案卷《{self.case.title}》已登记，庭前材料 {len(self.case.evidence)} 份{rag_note}。按发言顺序记录。","开庭")
 
     def log(self, role, phase, origin, **message):
         event = dict(seq=len(self.events)+1, phase=phase, role=role, origin=origin,
@@ -147,7 +166,7 @@ class Room:
     def view(self):
         step = self.plan[self.index] if self.index < len(self.plan) else None
         return dict(id=self.id, revision=self.index, total=len(self.plan), next=step, seat=self.seat,
-                    waiting=bool(step and step["role"] == self.seat), docket=self.case,
+                    rag=self.rag_enabled, waiting=bool(step and step["role"] == self.seat), docket=self.case,
                     events=list(self.events), result=self.final)
 
     def human(self, step, move):
@@ -194,6 +213,7 @@ class Room:
                 topic = self.events[reply - 1]["topic"]
         self.case = candidate
         if added:
+            self.evidence_retriever.add_evidence(move.evidence)
             self.clerk(f"{ROLES[self.seat]}补交了 {len(added)} 份材料，登记为 "+"、".join(added)+"。", step["phase"],added)
         return dict(content=move.speech, reply=reply, topic=topic or None, refs=refs, laws=[])
 
@@ -209,12 +229,22 @@ class Room:
             if move.speech or move.evidence:
                 raise HTTPException(409, "现在不是你的发言轮次。")
             report = simulate(self.case)
+            rag_bundle = None
+            if self.rag_enabled:
+                rag_bundle = retrieve_for_turn(
+                    self.case, step, self.events, report,
+                    evidence_retriever=self.evidence_retriever,
+                    exclude_case_id=self.case_id,
+                )
             if move.provider:
-                message, origin = generate(move.provider,step,self.case,self.events,report), "model"
+                message, origin = generate(move.provider,step,self.case,self.events,report,rag_bundle=rag_bundle), "model"
                 if not message["reply"] and step["action"]!="open":
                     message["reply"] = len(self.events)
             else:
                 message, origin = local_turn(self.case,step,self.events,report), "local"
+            trace = _trace_summary(rag_bundle)
+            if trace:
+                message["retrieved"] = trace
         self.log(role,step["phase"],origin,**message)
         self.index += 1
         if self.index == len(self.plan):
@@ -227,7 +257,7 @@ class Room:
                                   and e["role"][0]!=f["owner"]), None)
                 f["check"] = challenge["content"] if challenge else "本轮未单独质证。建议复核　"+TOPICS[f["key"]].check
             r.update(events=list(self.events), model_moves=sum(e["model"] for e in self.events),
-                     closing=self.events[-2]["content"], seat=self.seat, live=True)
+                     closing=self.events[-2]["content"], seat=self.seat, rag=self.rag_enabled, live=True)
             self.final = r
         return self.view()
 
@@ -246,7 +276,7 @@ def test_provider(provider: Provider):
 
 @router.post("/live")
 def start(data: Start):
-    room = Room(data.docket, data.seat, schedule(data.rounds))
+    room = Room(data.docket, data.seat, schedule(data.rounds), rag_enabled=data.rag, case_id=data.case_id)
     with guard:
         for key in list(rooms):
             if monotonic()-rooms[key].touched > 7200:

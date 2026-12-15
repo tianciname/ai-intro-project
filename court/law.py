@@ -1,5 +1,7 @@
-"""按争点查表。规则卡只是条文摘要，完整文本以来源页为准。"""
+"""按争点查表与扩展法条语料加载。规则卡只是条文摘要，完整文本以来源页为准。"""
 from dataclasses import asdict, dataclass
+import json
+from pathlib import Path
 
 CIVIL = ("民法典", "2021-01-01 施行", "https://www.stats.gov.cn/gk/tjfg/xgfxfg/202503/t20250312_1958939.html")
 PROCEDURE = ("民诉法解释", "2022 年修正", "https://www.court.gov.cn/fabu/xiangqing/353651.html")
@@ -32,6 +34,29 @@ LAWS = {
     "L15": article(LENDING, 15, "仅凭债权凭证起诉且对方主张已经还款时，先审查还款证据，再审查债权存续。若对方合理说明未实际借款，需结合交付等情况综合判断。"),
     "L16": article(LENDING, 16, "仅凭金融机构转账凭证起诉且对方称系清偿旧债或其他债务时，对方须为该抗辩举证，提供相应证据后原告仍须证明借贷成立。"),
 }
+
+
+def _merge_corpus():
+    corpus_path = Path(__file__).resolve().parents[1] / "data" / "law_corpus.jsonl"
+    if not corpus_path.exists():
+        return
+    for line in corpus_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        row = json.loads(line)
+        code = row.get("code")
+        if code and code not in LAWS:
+            LAWS[code] = dict(
+                title=row["title"],
+                number=row["number"],
+                version=row["version"],
+                url=row["url"],
+                summary=row["summary"],
+            )
+
+
+_merge_corpus()
 
 
 @dataclass(frozen=True)

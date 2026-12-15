@@ -2,7 +2,7 @@
 let provider=null, live=null, paused=false, useAI=false, processing=false, liveError="", beforeLive=null;
 const active=()=>!!live && !live.result;
 const seatNames={p_lawyer:"原告律师",d_lawyer:"被告律师",p:"原告",d:"被告",court:"法院复核"};
-let seat="p_lawyer",rounds=2,editText="",selectedTopic="",selectedRefs=new Set(),replyTo=0;
+let seat="p_lawyer",rounds=2,useRAG=true,editText="",selectedTopic="",selectedRefs=new Set(),replyTo=0;
 const modelName=()=>`<i class="pulse ${provider?"on":""}"></i>${provider?h(provider.model):"本地规则"} ${icon("down",14)}`;
 const presets={deepseek:["https://api.deepseek.com",""],openai:["https://api.openai.com/v1",""],local:["http://127.0.0.1:11434/v1",""],custom:["",""]};
 function renderMode(){
@@ -87,6 +87,7 @@ function drawSeat(){
   if(!active()){
     el.innerHTML=`<div class="seatReady"><div class="seatInfo"><label>我的席位<select id="seat" aria-label="我的席位">${selectOpts(seatNames,seat)}</select></label>
       <label>辩论轮数<select id="rounds" aria-label="辩论轮数">${selectOpts({"1":"1 轮","2":"2 轮","3":"3 轮","4":"4 轮"},String(rounds))}</select></label>
+      <label>RAG 检索<select id="useRag" aria-label="RAG 检索">${selectOpts({"1":"开启","0":"关闭"},useRAG?"1":"0")}</select></label>
       <span class="seatTip">${result?.live?"本轮已归档":result?"当前为本地预演":"等待案卷"}</span></div>
       ${btn("begin",result?.live?"再次开庭":"进入庭审","arrow","btn primary enter")}</div>`;
     return;
@@ -128,7 +129,7 @@ async function begin(){
   busy=true;stop();
   try{
     const baseline=await api("hearing",{...c,use_model:false});
-    const room=await api("live",{docket:c,seat,rounds});
+    const room=await api("live",{docket:c,seat,rounds,rag:useRAG,case_id:caseMeta?.id||""});
     beforeLive={draft:clone(draft),snapshot,result,previous,replayCase,view};
     live=room;useAI=!!provider;liveError="";paused=false;replayCase=null;previous=null;pendingEvidence=[];
     selectedTopic="";selectedRefs.clear();editText="";replyTo=0;
@@ -193,6 +194,7 @@ document.addEventListener("input",e=>{if(e.target.id==="speech")editText=e.targe
 document.addEventListener("keydown",e=>{if(e.target.id==="speech"&&e.key==="Enter"&&(e.ctrlKey||e.metaKey))submitTurn()});
 document.addEventListener("change",({target:t})=>{
   if(t.id==="rounds")rounds=Number(t.value);
+  if(t.id==="useRag")useRAG=t.value==="1";
   if(t.id==="seat")seat=t.value;
   if(t.id==="sTopic")selectedTopic=t.value;
   if(t.id==="replyTo")replyTo=Number(t.value);
