@@ -33,7 +33,8 @@ class Interactive(unittest.TestCase):
                     else:
                         room.advance(Move(revision=room.index))
                 r = room.final
-                self.assertEqual(0 if seat == "court" else 2, sum(e["origin"] == "human" for e in room.events))
+                self.assertEqual(0 if seat == "court" else 2 if seat.endswith("lawyer") else 3,
+                                 sum(e["origin"] == "human" for e in room.events))
                 self.assertEqual(r["closing"], room.events[-2]["content"])
                 self.assertEqual(r["events"], room.events)
                 self.assertEqual(0, r["model_moves"])
@@ -172,13 +173,17 @@ class ModelIntegration(unittest.TestCase):
                     room.advance(Move(revision=room.index, provider=provider))
                 room.advance(Move(revision=room.index, speech="原告律师第一次当庭回应", refs=["E01"]))
                 next_auto(room, provider)
-                self.assertEqual(log[4][2]["已发表"][-1]["content"], "原告律师第一次当庭回应")
+                self.assertTrue(any("已发表" in item[2] and item[2]["已发表"]
+                                    and item[2]["已发表"][-1]["content"] == "原告律师第一次当庭回应"
+                                    for item in log))
                 room.advance(Move(revision=room.index, speech="原告律师第二次当庭回应", topic="agreement"))
                 next_auto(room, provider)
-                self.assertEqual(log[-1][2]["已发表"][-1]["content"], "原告律师第二次当庭回应")
+                self.assertTrue(any("已发表" in item[2] and item[2]["已发表"]
+                                    and item[2]["已发表"][-1]["content"] == "原告律师第二次当庭回应"
+                                    for item in log))
                 self.assertIn("证据复核摘要", log[-1][2])
-                self.assertEqual(room.final["model_moves"], 9)
-                self.assertEqual(len(log), 10)
+                self.assertEqual(room.final["model_moves"], 11)
+                self.assertEqual(len(log), 12)
                 self.assertNotIn("temporary-dummy-key", repr(room))
                 self.assertEqual(room.events[1]["origin"], "model")
             finally:

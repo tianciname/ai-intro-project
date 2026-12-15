@@ -1,5 +1,6 @@
 """Evaluate the debate at phase boundaries, using only submitted information."""
-from .provider import PERSONAS, ProviderError, chat
+from .prompts import PERSONAS
+from .provider import ProviderError, chat
 
 UNRESOLVED = {"conflict": 0, "pending": 1, "missing": 2}
 

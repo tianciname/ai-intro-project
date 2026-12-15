@@ -11,7 +11,7 @@ from pydantic import Field, SecretStr
 
 from .law import LAWS, applicable
 from .model import NoRedirect, config, connection_settings
-from .prompts import GUIDE, PERSONAS, ROLE_STEPS, VERDICT_GUIDE, VERDICT_OUTCOMES
+from .prompts import VERDICT_OUTCOMES, system_prompt
 from .rag import CHUNK_THRESHOLD
 from .research import search_docket
 from .schemas import Input
@@ -217,8 +217,7 @@ def topic_key(value, topics):
 
 def generate(provider, step, case, history, report, *, require_verdict=False, rag_bundle=None):
     ctx = context_for(case, step, history, report, rag_bundle=rag_bundle)
-    guide = GUIDE + (VERDICT_GUIDE if require_verdict else "")
-    raw = chat(provider, PERSONAS[step["role"]] + "\n" + ROLE_STEPS.get(step["role"], "") + guide, ctx)
+    raw = chat(provider, system_prompt(step["role"], step["action"], verdict=require_verdict), ctx)
     required = {"topic", "speech", "refs", "laws", "reply"}
     # 多出的键（模型偶尔附加解释字段）忽略即可，缺少必需键才视为结构错误。
     if not isinstance(raw, dict) or not required <= raw.keys():

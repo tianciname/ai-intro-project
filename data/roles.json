@@ -63,9 +63,9 @@
     },
     "ask": {
       "role": "judge",
-      "phase": "法庭询问",
+      "phase": "法庭调查",
       "action": "ask",
-      "instruction": "依据双方律师实际分歧，向两名当事人提出一个能澄清关键事实的问题。"
+      "instruction": "法庭调查阶段。依据双方陈述的分歧，向两名当事人各提出一个能澄清关键事实的问题。"
     },
     "source_review": {
       "role_from_source_roles": true,
@@ -75,11 +75,20 @@
     },
     "answer": {
       "role_template": "{side}",
-      "phase": "法庭询问",
+      "phase": "法庭调查",
       "action": "answer",
       "instructions": {
         "p": "回应法官的具体问题，可说明材料局限或补充证据。",
         "d": "回应法官及原告的补充意见，可说明材料局限或补充证据。"
+      }
+    },
+    "final": {
+      "role_template": "{side}",
+      "phase": "最后陈述",
+      "action": "final",
+      "instructions": {
+        "p": "作最后陈述：明确诉请，指出最关键的一项依据和仍缺的材料。",
+        "d": "作最后陈述：明确对诉请的态度，指出最关键的反驳依据和仍缺的材料。"
       }
     },
     "review": {
@@ -91,9 +100,8 @@
   },
   "sequence": {
     "opening": ["open", "statement:p", "statement:d"],
+    "investigation": ["ask", "source_review", "answer:p", "answer:d"],
     "round": "debate",
-    "after_rounds": [1],
-    "after_round": ["ask", "source_review", "answer:p", "answer:d"],
-    "closing": ["review"]
+    "closing": ["final:p", "final:d", "review"]
   }
 }

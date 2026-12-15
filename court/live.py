@@ -97,6 +97,10 @@ def local_turn(case, step, history, report):
         own = [e.id for e in case.evidence if e.side==side and focus["key"] in e.topics]
         if own:
             speech += "请一并核对"+"、".join(own)+"。"
+    elif action == "final":
+        speech = ("最后陈述：我方坚持全部诉讼请求，请依法支持。" if side == "p"
+                  else "最后陈述：请求驳回原告的诉讼请求。")
+        speech += f"就{focus['title']}，我方以卷内已登记材料为准，未提交的部分请按举证责任处理。"
     else:
         speech = report["opinion"]
         human = next((e for e in reversed(history) if e["origin"]=="human"), None)
@@ -107,7 +111,8 @@ def local_turn(case, step, history, report):
     refs = focus["positive"] + focus["negative"]
     if action=="answer":
         refs = own
-    return dict(content=speech, topic=focus["key"], refs=refs, laws=focus["laws"] if action!="answer" else [], reply=reply)
+    return dict(content=speech, topic=focus["key"], refs=refs,
+                laws=[] if action in {"answer", "final"} else focus["laws"], reply=reply)
 
 
 @dataclass
@@ -152,7 +157,7 @@ class Room:
             return
         step = self.plan[self.index]
         last = self.plan[self.index - 1]
-        at_boundary = (step["action"] == "review" or
+        at_boundary = (step["action"] in {"review", "final"} or
                        step["action"] == "debate" and step["phase"] != last["phase"])
         if not at_boundary:
             return
@@ -167,7 +172,10 @@ class Room:
         self.log("judge", "法官主持", origin, content=decision["reason"], topic=decision["focus"],
                  refs=[], laws=[], reply=None, procedural=True, direction=decision["action"])
         if decision["action"] == "review":
-            self.plan = self.plan[:self.index] + [self.plan[-1]]
+            # 提前收束时仍要保留最后陈述和评议，不能直接跳到判决。
+            tail = [entry for entry in self.plan[self.index:]
+                    if entry["action"] in {"final", "review"}]
+            self.plan = self.plan[:self.index] + tail
         elif step["action"] == "debate":
             title = TOPICS[decision["focus"]].title
             self.plan = [entry | {
@@ -185,11 +193,16 @@ class Room:
         completed = len(completed_debates(self.events))
         if self.debate_decisions[-1]["rounds"] != completed:
             return
-        if next_step["action"] not in {"debate", "review"} or next_step["phase"] == last_step["phase"]:
+        if next_step["action"] not in {"debate", "final", "review"} or \
+                next_step["phase"] == last_step["phase"]:
             return
         phases = {f"第 {number} 轮辩论" for number in range(completed + 1, self.adaptive_limit + 1)}
-        remainder = [entry for entry in schedule(self.adaptive_limit)
-                     if entry["phase"] in phases or entry["action"] == "review"]
+        roles = [role for role in ("witness", "expert")
+                 if role in {item.category for item in self.case.evidence}]
+        remainder = [entry for entry in schedule(self.adaptive_limit, roles)
+                     if entry["phase"] in phases] + \
+            [entry for entry in self.plan[self.index:]
+             if entry["action"] in {"final", "review"}]
         self.plan = self.plan[:self.index] + remainder
         self.debate_decisions.pop()
         self.moderate(moderator, require_model=require_model)

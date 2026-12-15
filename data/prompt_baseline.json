@@ -1,13 +1,15 @@
 {
   "d:answer": "8905c776567f3d30",
+  "d:final": "8905c776567f3d30",
   "d:statement": "8905c776567f3d30",
-  "d_lawyer:debate": "0eca21fd11c3e4d6",
+  "d_lawyer:debate": "0120fe32eac1ec50",
   "expert:source_review": "343be281dfe77eec",
-  "judge:ask": "73d690483124a630",
-  "judge:open": "73d690483124a630",
-  "judge:review": "94f3c527845ac89a",
+  "judge:ask": "cc9491f5505c2150",
+  "judge:open": "cc9491f5505c2150",
+  "judge:review": "2ac86c6fe3f92197",
   "p:answer": "9ffad18625f20279",
+  "p:final": "9ffad18625f20279",
   "p:statement": "9ffad18625f20279",
-  "p_lawyer:debate": "59bb5c01a818959e",
+  "p_lawyer:debate": "cc04954355147a0b",
   "witness:source_review": "e97e5d46fbb08bd4"
 }

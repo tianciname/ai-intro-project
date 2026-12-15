@@ -375,8 +375,8 @@ async function openCase(id) {
   const saved = state.case;
   const consent = el("input", {name: "consent", type: "checkbox"});
   const model = state.config.model;
-  const modes = [["auto", "由法官主持（最多 4 轮）"], ["1", "固定 1 轮"], ["2", "固定 2 轮"],
-    ["3", "固定 3 轮"], ["4", "固定 4 轮"]];
+  const modes = [["auto", "由法官决定（模拟上限 4 轮）"], ["1", "模拟对照：1 轮"],
+    ["2", "模拟对照：2 轮"], ["3", "模拟对照：3 轮"], ["4", "模拟对照：4 轮"]];
   let starting = false;
   async function startHearing(data, automatic) {
     if (starting) return;
@@ -395,7 +395,7 @@ async function openCase(id) {
       starting = false;
     }
   }
-  const start = form("开始庭审", data => startHearing(data, false), label("辩论安排", select("rounds", modes)),
+  const start = form("开始庭审", data => startHearing(data, false), label("辩论轮数（模拟设置）", select("rounds", modes)),
   text(model.available ? "庭审模型 · " + model.model : "DeepSeek 模型尚未配置。", "muted"),
   model.available && model.external ? label("同意向模型发送案卷文本、证据摘录和庭审记录", consent) : null);
   const manual = start.querySelector("[type=submit]");

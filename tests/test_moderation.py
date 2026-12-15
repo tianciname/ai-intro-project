@@ -43,7 +43,7 @@ class AdaptiveHearingTest(unittest.TestCase):
             while not room.final:
                 room.advance(Move(revision=room.index))
         self.assertEqual(room.view()["debated"], 1)
-        self.assertTrue(any(event["phase"] == "法庭询问" for event in room.events))
+        self.assertTrue(any(event["phase"] == "法庭调查" for event in room.events))
         self.assertTrue(any(event["phase"] == "归纳与评议" for event in room.events))
         decisions = [event for event in room.events if event.get("procedural")]
         self.assertEqual([(event["role"], event["direction"]) for event in decisions], [("judge", "review")])

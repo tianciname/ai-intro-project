@@ -12,10 +12,11 @@ from pathlib import Path
 
 ROLES_PATH = Path(__file__).resolve().parents[1] / "data" / "roles.json"
 BASELINE_PATH = Path(__file__).resolve().parents[1] / "data" / "prompt_baseline.json"
+SKILL_PATH = Path(__file__).resolve().parents[1] / "skills" / "court-procedure" / "SKILL.md"
 
 ALL_ROLES = ("judge", "p", "d", "p_lawyer", "d_lawyer", "witness", "expert")
 GUIDE_KEYS = ("speech", "topic", "refs", "laws", "reply")
-PROCEDURE_ACTIONS = {"open", "statement", "debate", "ask", "source_review", "answer", "review"}
+PROCEDURE_ACTIONS = {"open", "statement", "debate", "ask", "source_review", "answer", "final", "review"}
 
 
 @lru_cache
@@ -47,10 +48,46 @@ VERDICT_OUTCOMES = set(document()["outcomes"])
 LIMITS = limits()
 
 
+@lru_cache
+def procedure_skill():
+    """读取法庭流程 Skill：正文给法官/律师当主持与辩论手册，头部声明可核对的约束。"""
+    try:
+        text = SKILL_PATH.read_text(encoding="utf-8")
+    except OSError:
+        return {"meta": {}, "body": "", "sections": {}}
+    meta, body = {}, text
+    if text.startswith("---"):
+        head, _, rest = text.partition("---")[2].partition("---")
+        body = rest.strip()
+        for line in head.splitlines():
+            key, _, value = line.partition(":")
+            if key.strip():
+                meta[key.strip()] = value.strip()
+    sections, title = {}, ""
+    for block in body.split("\n## "):
+        cleaned = block.strip()
+        if not cleaned:
+            continue
+        lines = cleaned.splitlines()
+        title = lines[0].lstrip("# ").strip()
+        sections[title] = "\n".join(lines[1:]).strip()
+    return {"meta": meta, "body": body, "sections": sections}
+
+
+def skill_section(name):
+    match = next((value for key, value in procedure_skill()["sections"].items() if name in key), "")
+    return ("\n【庭审流程：" + name + "】\n" + match + "\n") if match else ""
+
+
 def system_prompt(role, action, verdict=False):
-    """角色人设 + 角色流程 + 通用约束，与 provider.generate 的拼装方式一致。"""
+    """角色人设 + 角色流程 + 通用约束 + 流程 Skill，与 provider.generate 的拼装方式一致。"""
+    skill = ""
+    if role == "judge":
+        skill = "\n【庭审流程手册】\n" + procedure_skill()["body"] + "\n"
+    elif role.endswith("_lawyer"):
+        skill = skill_section("辩论与质证")
     return (PERSONAS[role] + "\n" + ROLE_STEPS.get(role, "")
-            + GUIDE + (VERDICT_GUIDE if verdict else ""))
+            + skill + GUIDE + (VERDICT_GUIDE if verdict else ""))
 
 
 def _procedure(name):
@@ -79,32 +116,32 @@ def _turn(name, side=None, number=None):
                 instruction=_instruction(spec, side=side, number=number))
 
 
+def _expand(keys, plan, source_roles=()):
+    for key in keys:
+        name, _, side = key.partition(":")
+        spec = _procedure(name)
+        if spec.get("role_from_source_roles"):
+            plan.extend(dict(role=role, phase=spec["phase"], action=spec["action"],
+                             instruction=spec["instruction"]) for role in source_roles)
+            continue
+        plan.append(_turn(name, side=side or None))
+
+
 def schedule(rounds, source_roles=()):
-    """按配置里声明的顺序排出回合。轮次交替由 debate.order 决定。"""
+    """按配置排出回合：开庭、法庭调查、若干轮辩论、最后陈述、评议。"""
     sequence = document()["sequence"]
     plan = []
-    for key in sequence["opening"]:
-        name, _, side = key.partition(":")
-        plan.append(_turn(name, side=side or None))
+    _expand(sequence["opening"], plan, source_roles)
+    _expand(sequence.get("investigation", []), plan, source_roles)
+    debate = _procedure(sequence["round"])
     for index in range(rounds):
         number = index + 1
-        debate = _procedure(sequence["round"])
         order = debate["order"][(number - 1) % len(debate["order"])]
         phase = debate["phase_template"].format(round=number)
         for role in order:
             plan.append(dict(role=role, phase=phase, action=debate["action"],
                              instruction=debate["instruction"].format(round=number)))
-        if number in sequence.get("after_rounds", []):
-            for key in sequence["after_round"]:
-                name, _, side = key.partition(":")
-                spec = _procedure(name)
-                if spec.get("role_from_source_roles"):
-                    plan.extend(dict(role=role, phase=spec["phase"], action=spec["action"],
-                                     instruction=spec["instruction"]) for role in source_roles)
-                    continue
-                plan.append(_turn(name, side=side or None))
-    for key in sequence["closing"]:
-        plan.append(_turn(key))
+    _expand(sequence["closing"], plan, source_roles)
     return plan
 
 
@@ -128,7 +165,7 @@ def validate():
         if "role" not in spec and "role_template" not in spec and not spec.get("role_from_source_roles") \
                 and "order" not in spec:
             problems.append(f"流程 {name} 缺少角色")
-    for key in doc["sequence"]["opening"] + doc["sequence"]["closing"] + doc["sequence"]["after_round"]:
+    for key in doc["sequence"]["opening"] + doc["sequence"]["closing"] + doc["sequence"].get("investigation", []):
         name = key.partition(":")[0]
         if name not in procedures:
             problems.append("编排引用了未登记的流程：" + name)
@@ -142,6 +179,29 @@ def validate():
             problems.append("评议约束缺少结论类型：" + outcome)
     if LIMITS["speech_min"] >= LIMITS["speech_max"]:
         problems.append("发言字数上下限颠倒")
+    problems.extend(_skill_problems())
+    return problems
+
+
+def _skill_problems():
+    """流程 Skill 不能绕过状态机：声明的动作、必经环节必须和 roles.json 对得上。"""
+    skill = procedure_skill()
+    if not skill["body"]:
+        return ["缺少 skills/court-procedure/SKILL.md，法官主持没有流程手册"]
+    problems = []
+    allowed = {item.strip() for item in skill["meta"].get("allowed_actions", "").split(",") if item.strip()}
+    if allowed != PROCEDURE_ACTIONS:
+        problems.append("Skill 声明的动作与代码允许的动作不一致：" +
+                        "，".join(sorted(allowed ^ PROCEDURE_ACTIONS)))
+    required = [item.strip() for item in skill["meta"].get("required_steps", "").split(",") if item.strip()]
+    names = {key.partition(":")[0] for key in
+             document()["sequence"]["opening"] + document()["sequence"].get("investigation", []) +
+             document()["sequence"]["closing"]} | {document()["sequence"]["round"]}
+    for name in required:
+        if name not in names:
+            problems.append("Skill 要求的必经环节没有排进回合表：" + name)
+    if skill["meta"].get("round_policy") not in {"judge", "fixed"}:
+        problems.append("Skill 未声明轮数由谁决定（round_policy: judge 或 fixed）")
     return problems
 
 
