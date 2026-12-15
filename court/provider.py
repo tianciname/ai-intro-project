@@ -17,6 +17,9 @@ from .research import search_docket
 from .schemas import Input
 
 
+ELEMENT_STATUSES = {"satisfied", "unsatisfied", "disputed", "unknown"}
+
+
 class Provider(Input):
     base_url: str = Field(default="", max_length=350)
     model: str = Field(default="", max_length=130)
@@ -96,6 +99,29 @@ def chat(provider, system, body, test=False):
 
 
 
+def validate_elements(raw, valid_refs):
+    """构成要件审查表是判决的理由骨架；没有它时仍兼容旧记录。"""
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 8:
+        raise ProviderError("构成要件审查表格式有误，请重试。")
+    result = []
+    for entry in raw:
+        if not isinstance(entry, dict) or not {"name", "status"} <= entry.keys():
+            raise ProviderError("构成要件审查缺少名称或状态，请重试。")
+        name, status = entry["name"], entry["status"]
+        note = entry.get("note", "")
+        evidence = entry.get("evidence", [])
+        if not (isinstance(name, str) and 0 < len(name.strip()) <= 60 and
+                isinstance(status, str) and status in ELEMENT_STATUSES and
+                isinstance(note, str) and len(note.strip()) <= 300):
+            raise ProviderError("构成要件审查的名称、状态或说明无效，请重试。")
+        if not isinstance(evidence, list) or any(
+                not isinstance(item, str) or item not in valid_refs for item in evidence):
+            raise ProviderError("构成要件审查引用了不存在的材料，请重试。")
+        result.append({"name": name.strip(), "status": status,
+                       "evidence": list(dict.fromkeys(evidence)), "note": note.strip()})
+    return result
+
+
 def validate_verdict(raw, valid_refs, valid_laws):
     if not isinstance(raw, list) or not 1 <= len(raw) <= 8:
         raise ProviderError("法官未给出逐项模拟判决结果，请重试宣布判决。")
@@ -114,7 +140,10 @@ def validate_verdict(raw, valid_refs, valid_laws):
             if not isinstance(values, list) or any(not isinstance(item, str) or item not in allowed for item in values):
                 raise ProviderError("模拟判决引用了不存在的材料或条文，请重试。")
             cites[field] = list(dict.fromkeys(values))
-        result.append({"claim": claim.strip(), "outcome": outcome, "reason": plain_outcomes(reason.strip()), **cites})
+        item = {"claim": claim.strip(), "outcome": outcome, "reason": plain_outcomes(reason.strip()), **cites}
+        if "elements" in entry:
+            item["elements"] = validate_elements(entry["elements"], valid_refs)
+        result.append(item)
     return result
 
 
@@ -156,7 +185,7 @@ def material_entry(evidence):
     return entry
 
 
-def context_for(case, step, history, report, rag_bundle=None):
+def context_for(case, step, history, report, rag_bundle=None, summaries=None):
     topics = {f["key"]: f["question"] for f in report["findings"]}
     keys = set(k for f in report["findings"] for k in f["laws"])
     chunks_by_evidence = {}
@@ -188,6 +217,11 @@ def context_for(case, step, history, report, rag_bundle=None):
             "材料": materials,
             "条文": {k: law_text(k, case.occurred) for k in sorted(keys)},
             "已发表": [{k: e[k] for k in ("seq","role","topic","content","refs","laws","reply")} for e in history]}
+    if summaries:
+        data["庭审阶段小结"] = {
+            key: {"小结": summaries[key]["summary"], "要点": summaries[key].get("points", [])}
+            for key in ("investigation", "debate") if summaries.get(key)
+        }
     if rag_bundle and rag_bundle.get("cases"):
         data["参考类案"] = [{"标题": c["title"], "裁判要旨": c["rule"]} for c in rag_bundle["cases"]]
     if side in ("p", "d"):
@@ -251,8 +285,81 @@ def clean_points(raw, content):
     return split_points(content)
 
 
-def generate(provider, step, case, history, report, *, require_verdict=False, rag_bundle=None):
-    ctx = context_for(case, step, history, report, rag_bundle=rag_bundle)
+SUMMARY_INSTRUCTION = (
+    "你是庭审记录员，不是裁判。把同一次庭审的两个阶段分别整理成中性小结，供法官后续评议使用。"
+    "只保留：双方明确主张、承认或否认的事实；关键金额、日期、履行行为；"
+    "已经提交并质证的材料编号；仍未查明或需要补证的问题。"
+    "不要评价证据真伪或强弱，不要预测判决，不要添加发言中没有的事实。"
+    "返回 JSON：{\"investigation\":{\"summary\":\"法庭调查阶段 180 至 400 字小结\","
+    "\"points\":[\"按发言次序的 2 至 5 条要点\"]},"
+    "\"debate\":{\"summary\":\"法庭辩论阶段 180 至 400 字小结\","
+    "\"points\":[\"按发言次序的 2 至 5 条要点\"]}}。"
+    "每条要点注明相关证据编号（如有）；某阶段没有实质发言时，summary 写“本阶段没有形成可记录的实质发言。”，points 为空数组。"
+)
+
+
+def _summary_events(events):
+    return [event for event in events
+            if event.get("content") and not event.get("procedural") and event.get("role") != "clerk"]
+
+
+def _local_summary(events):
+    labels = {"p_lawyer": "原告代理人", "d_lawyer": "被告代理人",
+              "judge": "法官", "p": "原告", "d": "被告"}
+    usable = _summary_events(events)
+    if len(usable) > 5:
+        # 规则摘录也要覆盖调查开头和结尾，不能只截取前五条。
+        usable = [usable[round(index * (len(usable) - 1) / 4)] for index in range(5)]
+    points = []
+    for event in usable:
+        sentence = split_points(event["content"], 1)
+        if not sentence:
+            continue
+        refs = [ref for ref in event.get("refs", []) if isinstance(ref, str)]
+        suffix = f"（材料 {'、'.join(refs)}）" if refs and not any(ref in sentence[0] for ref in refs) else ""
+        points.append(f"{labels.get(event.get('role'), event.get('role', '发言'))}：{sentence[0][:100]}{suffix}")
+    summary = "；".join(points)[:900] or "本阶段没有形成可记录的实质发言。"
+    return {"summary": summary, "points": points, "source": "rules"}
+
+
+def summarize_stages(provider, stages):
+    """一次调用压缩调查与辩论；模型失败或格式不符时整批退回规则摘录。"""
+    prepared = {key: _summary_events(events) for key, _, events in stages}
+    if provider is not None and any(prepared.values()):
+        body = {key: {"阶段": label,
+                      "发言": [{"序号": event.get("seq"), "角色": event.get("role"),
+                               "内容": event["content"], "材料": event.get("refs", [])}
+                              for event in prepared[key]]}
+                for key, label, _ in stages}
+        try:
+            raw = chat(provider, SUMMARY_INSTRUCTION, body)
+        except ProviderError:
+            raw = None
+        if isinstance(raw, dict):
+            result = {}
+            for key, _, events in stages:
+                item = raw.get(key)
+                if not prepared[key]:
+                    result[key] = _local_summary(events)
+                    continue
+                if not isinstance(item, dict):
+                    break
+                summary = item.get("summary")
+                if not isinstance(summary, str) or not 20 <= len(summary.strip()) <= 900:
+                    break
+                summary = plain_outcomes(summary.strip())
+                points = clean_points(item.get("points"), summary)[:5]
+                if not points:
+                    break
+                result[key] = {"summary": summary, "points": points, "source": "model"}
+            if len(result) == len(stages):
+                return result
+    return {key: _local_summary(events) for key, _, events in stages}
+
+
+def generate(provider, step, case, history, report, *, require_verdict=False, rag_bundle=None,
+             summaries=None):
+    ctx = context_for(case, step, history, report, rag_bundle=rag_bundle, summaries=summaries)
     raw = chat(provider, system_prompt(step["role"], step["action"], verdict=require_verdict), ctx)
     required = {"topic", "speech", "refs", "laws", "reply"}
     # 多出的键（模型偶尔附加解释字段）忽略即可，缺少必需键才视为结构错误。

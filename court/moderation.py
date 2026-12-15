@@ -60,6 +60,16 @@ def suggestion(provider, unresolved, recent, require_model=False):
     return None
 
 
+def close_repeated_focus(decisions, decision):
+    """同一争点连续三次被选为下一轮重点，说明已在原地打转；不设总轮数上限，但必须收束。"""
+    if decision["action"] != "continue" or len(decisions) < 2:
+        return decision
+    if all(item["focus"] == decision["focus"] for item in decisions[-2:]):
+        return {**decision, "action": "review", "focus": None, "source": "rules",
+                "reason": "同一争点已连续三轮作为辩论重点，仍未形成新的事实或材料；继续重复无助于查清，进入评议。"}
+    return decision
+
+
 def decide(events, findings, max_rounds=None, provider=None, require_model=False):
     """max_rounds 为 None 时不设轮数上限，由法官按争点是否查清决定。"""
     rounds = completed_debates(events)

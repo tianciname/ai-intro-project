@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from court.live import Move, Room, schedule
-from court.moderation import decide
+from court.moderation import close_repeated_focus, decide
 from court.schemas import Docket
 
 
@@ -17,6 +17,17 @@ def debate(number):
 
 
 class AdaptiveHearingTest(unittest.TestCase):
+    def test_repeated_focus_is_closed_without_a_fixed_round_cap(self):
+        prior = [{"action": "continue", "focus": "agreement"},
+                 {"action": "continue", "focus": "agreement"}]
+        decision = {"action": "continue", "focus": "agreement", "rounds": 3}
+        closed = close_repeated_focus(prior, decision)
+        self.assertEqual((closed["action"], closed["focus"], closed["source"]),
+                         ("review", None, "rules"))
+        self.assertIn("连续三轮", closed["reason"])
+        other = {"action": "continue", "focus": "performance", "rounds": 3}
+        self.assertEqual(close_repeated_focus(prior, other)["action"], "continue")
+
     def test_repeated_arguments_close_and_retain_evidence_gap(self):
         events = debate(1) + debate(2) + debate(3)
         self.assertEqual(decide(events, [FINDING], 4)["action"], "review")

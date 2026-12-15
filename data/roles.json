@@ -28,12 +28,15 @@
     "最终评议回合按下面的 JSON 格式输出。speech 是当庭宣布的简短模拟判决，先明确诉请处理结果，再说明理由。",
     "verdict 分别列出案卷中明确提出的诉请。每项包含 claim（诉请原意）、outcome（supported、partially_supported、",
     "not_supported 三选一；只有依法应中止审理等不能处分的例外才用 undetermined）、reason（明确的卷内理由）、refs（证据编号数组）、laws（条文代码数组）。",
+    "每项还应给出 elements：按请求权基础拆出 2 至 5 个构成要件，逐项写明 name（要件名称）、status（satisfied 已具备、unsatisfied 不具备、disputed 有争议、unknown 尚未查明）、evidence（证据编号数组）和 note（一句审查说明）。先审要件，再落到 outcome；关键要件不具备且由原告负举证责任的，应判 not_supported。",
     "原告负举证责任但未能证明其主张的，选 not_supported，并在 reason 说明举证不足；不要用 undetermined 代替驳回。",
     "事实真伪不明时，写清举证责任由谁承担、为什么现有材料不足，并说明补交什么材料可能改变结论。只涉及已提出的诉请，不编造金额或救济方式。",
     "speech 和 reason 一律用中文写“支持/部分支持/不支持/暂无法判断”，不要写 supported 等英文代码。",
     "不要只总结争点。示例 {\"speech\":\"原告未能证明借款合意，其返还本金的请求不予支持。\",\"topic\":\"agreement\",",
     "\"refs\":[],\"laws\":[],\"reply\":null,\"basis\":\"现有材料不足以证明借款合意。\",\"verdict\":[",
-    "{\"claim\":\"归还借款本金\",\"outcome\":\"not_supported\",\"reason\":\"原告负举证责任，现有材料不足以证明借款合意。\",\"refs\":[],\"laws\":[]}]}。"
+    "{\"claim\":\"归还借款本金\",\"outcome\":\"not_supported\",\"reason\":\"原告负举证责任，现有材料不足以证明借款合意。\",\"refs\":[],\"laws\":[],",
+    "\"elements\":[{\"name\":\"借款合意\",\"status\":\"unsatisfied\",\"evidence\":[],\"note\":\"备注为原告单方填写，被告未认可。\"},",
+    "{\"name\":\"款项交付\",\"status\":\"satisfied\",\"evidence\":[\"E01\"],\"note\":\"转账记录可以证明 80 万元到账。\"}]}]}。"
   ],
   "outcomes": ["supported", "partially_supported", "not_supported", "undetermined"],
   "limits": {
@@ -122,7 +125,7 @@
       "role": "judge",
       "phase": "归纳与评议",
       "action": "review",
-      "instruction": "宣布对原告各项诉请的模拟处理结果，分别作出支持、部分支持或不支持；只有依法不能处分的例外才用暂无法判断。逐项说明理由。"
+      "instruction": "宣布对原告各项诉请的模拟处理结果，分别作出支持、部分支持或不支持；只有依法不能处分的例外才用暂无法判断。逐项说明理由，并按请求权基础列出构成要件审查表。"
     }
   },
   "sequence": {

@@ -365,6 +365,22 @@ button.reference-chip { font-size: .79rem; min-height: 29px; color: #4a57a5; bac
 .verdict-partially_supported, .verdict-undetermined { background: #f6ecdb; color: #734f19; }
 .verdict-not_supported { background: #f7e8e7; color: #823d39; }
 .verdict-opinion { border: 1px solid #d8def6; border-radius: .6rem; padding: .45rem .72rem; background: #ffffff80; }
+.stage-summary { margin: .15rem 0 .75rem; padding: .55rem .8rem; border: 1px solid #d8def6; border-radius: .62rem; background: #f8f9ff; }
+.stage-summary > summary { cursor: pointer; font-weight: 700; color: var(--accent-deep); }
+.summary-block { margin-top: .6rem; }
+.summary-block h3 { margin: 0 0 .25rem; font-size: .86rem; }
+.summary-block .speech { margin: .2rem 0; }
+.summary-block ol { margin: .35rem 0 0 1.15rem; padding: 0; font-size: .86rem; }
+.summary-block li { margin: .18rem 0; }
+.element-review { margin-top: .65rem; padding-top: .55rem; border-top: 1px dashed #d8def6; }
+.element-review h4 { margin: 0 0 .35rem; font-size: .84rem; }
+.element-row { padding: .35rem 0; border-top: 1px solid #eef0fa; }
+.element-row:first-of-type { border-top: 0; }
+.element-head { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.element-row .muted { margin: .15rem 0 0; font-size: .84rem; }
+.element-satisfied { background: #e4f3ea; color: #1d644b; }
+.element-unsatisfied { background: #f7e8e7; color: #823d39; }
+.element-disputed, .element-unknown { background: #f6ecdb; color: #734f19; }
 .inspector { display: flex; flex-direction: column; max-height: max(39rem, min(75dvh, 58rem)); }
 .inspector-heading { padding: .85rem 1.05rem .5rem; }
 .inspector-tabs { display: flex; padding: .2rem; gap: .2rem; background: #f1f3f9; border-radius: .55rem; margin: 0 1.05rem .4rem; }

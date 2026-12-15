@@ -14,6 +14,7 @@ from court.live import (Move, Room, Start, schedule, advance, close, start, loca
                         test_provider as check_provider)
 from court.provider import plain_outcomes
 from court.provider import Provider, ProviderError, context_for, endpoint, generate
+from court.provider import summarize_stages, validate_verdict
 from court.schemas import Docket, Evidence
 from court.server import EXAMPLES, PUBLIC, ROOT, configuration
 from court.hearing import simulate
@@ -82,6 +83,29 @@ class Interactive(unittest.TestCase):
         self.assertIn("准许", turn["content"])
         self.assertIn("三日", turn["content"])
         self.assertGreaterEqual(len(turn["points"]), 3)
+
+    def test_stage_summary_and_element_review(self):
+        event = lambda seq, role, phase, content: {
+            "seq": seq, "role": role, "phase": phase, "content": content,
+            "refs": ["E01"], "procedural": False, "origin": "model"}
+        summaries = summarize_stages(None, [
+            ("investigation", "法庭调查", [
+                event(3, "p_lawyer", "法庭调查", "转账记录显示 80 万元到账，被告否认借款合意。")]),
+            ("debate", "法庭辩论", [
+                event(10, "d_lawyer", "第 1 轮辩论", "备注是原告单方填写，不能证明双方达成借款合意。")]),
+        ])
+        self.assertEqual(summaries["investigation"]["source"], "rules")
+        self.assertIn("80 万元", summaries["investigation"]["summary"])
+        verdict = validate_verdict([{
+            "claim": "归还借款本金", "outcome": "not_supported",
+            "reason": "原告未能证明借款合意。", "refs": ["E01"], "laws": [],
+            "elements": [
+                {"name": "借款合意", "status": "unsatisfied", "evidence": [], "note": "被告否认。"},
+                {"name": "款项交付", "status": "satisfied", "evidence": ["E01"], "note": "转账记录。"},
+            ],
+        }], {"E01"}, set())
+        self.assertEqual(verdict[0]["elements"][0]["status"], "unsatisfied")
+        self.assertEqual(verdict[0]["elements"][1]["evidence"], ["E01"])
 
     def test_material_can_change_review_and_link_to_statement(self):
         case = EXAMPLES[0].model_copy(update={"evidence":[]})
@@ -201,7 +225,9 @@ class ModelIntegration(unittest.TestCase):
                                     for item in log))
                 self.assertIn("证据复核摘要", log[-1][2])
                 self.assertEqual(room.final["model_moves"], 16)
-                self.assertEqual(len(log), 17)
+                self.assertEqual(len(log), 18)
+                self.assertEqual(room.view()["summaries"]["investigation"]["source"], "rules")
+                self.assertTrue(room.view()["summaries"]["debate"]["summary"])
                 self.assertNotIn("temporary-dummy-key", repr(room))
                 self.assertEqual(room.events[1]["origin"], "model")
             finally:

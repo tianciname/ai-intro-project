@@ -12,8 +12,8 @@ from pydantic import Field, ValidationError
 from . import prompts
 from .hearing import simulate, ROLES
 from .law import TOPICS
-from .provider import Provider, ProviderError, chat, generate, OUTCOME_CN
-from .moderation import completed_debates, decide
+from .provider import Provider, ProviderError, chat, generate, summarize_stages, OUTCOME_CN
+from .moderation import close_repeated_focus, completed_debates, decide
 from .rag import EvidenceRetriever, retrieve_for_turn
 from .schemas import Docket, Input, Evidence
 
@@ -185,6 +185,7 @@ class Room:
     adaptive: bool = False
     max_rounds: int | None = None
     debate_decisions: list = field(default_factory=list)
+    summaries: dict = field(default_factory=dict)
     retriever: object = field(default=None, repr=False)
 
     def __post_init__(self):
@@ -204,12 +205,30 @@ class Room:
     def clerk(self, content, phase, refs=None):
         self.log("clerk",phase,"clerk",content=content,topic=None,refs=refs or [],laws=[],reply=None)
 
+    def ensure_summaries(self, provider):
+        """进入评议前压缩调查与辩论。记录增长后重新生成，避免旧小结覆盖新证据。"""
+        if self.summaries.get("stamp") == len(self.events) and self.summaries.get("investigation"):
+            return
+        investigation = [event for event in self.events
+                         if event["phase"] in {"开庭", "当事人陈述", "法庭调查"}
+                         and event["role"] != "clerk" and not event.get("procedural")]
+        debate = [event for event in self.events
+                  if event["phase"].startswith("第 ") and "辩论" in event["phase"]
+                  and event["role"] != "clerk" and not event.get("procedural")]
+        self.summaries = {
+            "stamp": len(self.events),
+            **summarize_stages(provider, [
+                ("investigation", "法庭调查", investigation),
+                ("debate", "法庭辩论", debate),
+            ]),
+        }
+
     def view(self):
         step = self.plan[self.index] if self.index < len(self.plan) else None
         return dict(id=self.id, revision=self.index, total=len(self.plan), next=step, seat=self.seat,
                     waiting=bool(step and step["role"] == self.seat), docket=self.case,
                     events=list(self.events), result=self.final, adaptive=self.adaptive,
-                    max_rounds=self.max_rounds,
+                    max_rounds=self.max_rounds, summaries=self.summaries or None,
                     debated=len(completed_debates(self.events)))
 
     def _open_round(self, number):
@@ -236,6 +255,7 @@ class Room:
             return
         arguments = (self.events, simulate(self.case)["findings"], self.max_rounds, provider)
         decision = decide(*arguments, require_model=True) if require_model else decide(*arguments)
+        decision = close_repeated_focus(self.debate_decisions, decision)
         self.debate_decisions.append(decision)
         origin = "model" if decision["source"] == "agent" else "local"
         self.log("judge", "法官主持", origin, content=decision["reason"], topic=decision["focus"],
@@ -329,6 +349,8 @@ class Room:
         self.touched=monotonic()
         step = self.plan[self.index]
         role = step["role"]
+        if step["action"] == "review":
+            self.ensure_summaries(move.provider)
         if auto_play and (move.speech or move.topic or move.reply or move.refs or move.evidence):
             raise HTTPException(422, "自动模拟与手工发言不能同时提交。")
         if role == self.seat and not auto_play:
@@ -342,7 +364,7 @@ class Room:
                                            evidence_retriever=self.retriever)
                 message = generate(move.provider, step, self.case, self.events, report,
                                    require_verdict=require_model and step["action"] == "review",
-                                   rag_bundle=bundle)
+                                   rag_bundle=bundle, summaries=self.summaries)
                 # 只留可追溯的编号，避免把整段条文和片段塞进每条事件。
                 message["rag"] = {"mode": bundle["mode"],
                                   "laws": [item["code"] for item in bundle["laws"]],

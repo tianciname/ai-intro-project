@@ -600,6 +600,10 @@ const verdictNames = {
   not_supported: "不支持", undetermined: "暂无法判断",
 };
 const versionNames = {current: "适用", superseded: "非现行", not_yet: "早于施行", unknown: "待核对"};
+const elementNames = {satisfied: "已具备", unsatisfied: "不具备", disputed: "有争议", unknown: "尚未查明"};
+const outcomeText = value => String(value || "").replace(
+  /(?<![A-Za-z_])(partially_supported|not_supported|supported|undetermined)(?![A-Za-z_])/g,
+  code => verdictNames[code] || code);
 function lawVersionRow(versions) {
   if (!versions?.length) return null;
   return el("div", {class: "law-versions"}, ...versions.map(item =>
@@ -614,9 +618,20 @@ function verdictItems(entries, run = null) {
     el("div", {class: "row"}, el("h3", {}, outcomeText(entry.claim)),
       tag(verdictNames[entry.outcome] || "待核对", "verdict-" + entry.outcome)),
     text(outcomeText(entry.reason), "speech"),
+    entry.elements?.length ? el("div", {class: "element-review"},
+      el("h4", {}, "构成要件审查"),
+      ...entry.elements.map(item => el("div", {class: "element-row"},
+        el("div", {class: "element-head"}, el("strong", {}, item.name),
+          tag(elementNames[item.status] || item.status, "element-" + item.status)),
+        item.note ? text(item.note, "muted") : null,
+        item.evidence?.length ? el("div", {class: "inline-refs"},
+          ...item.evidence.map(id => run ? button(id, () => focusProof(id, run), "reference-chip") : tag(id))) : null))) : null,
     entry.refs.length || entry.laws.length ? el("div", {class: "inline-refs"},
       ...entry.refs.map(id => run ? button(id, () => focusProof(id, run), "reference-chip") : tag(id)),
-      ...entry.laws.map(id => tag(state.config.laws[id]?.title || id))) : null)));
+      ...entry.laws.map(id => {
+        const law = state.config.laws[id] || {};
+        return tag(`${law.title || id}${law.number ? " 第" + law.number + "条" : ""}`);
+      })) : null)));
 }
 function renderRun(run) {
   const previous = state.run;
@@ -625,10 +640,7 @@ function renderRun(run) {
   state.run = run;
   const automation = state.automation?.id === run.id ? state.automation : null;
   const roleCode = role => role.startsWith("p") ? "plaintiff" : role.startsWith("d") ? "defendant" : role;
-  const outcomeText = value => String(value || "").replace(
-    /(?<![A-Za-z_])(partially_supported|not_supported|supported|undetermined)(?![A-Za-z_])/g,
-    code => verdictNames[code] || code);
-const speechBody = event => {
+  const speechBody = event => {
     const points = Array.isArray(event.points) ? event.points.filter(Boolean) : [];
     const body = outcomeText(String(event.content || "").replace(/^\s*#\s*\d+\s*[，,。:：]?\s*/, "").trim());
     if (points.length) {
@@ -663,7 +675,16 @@ const speechBody = event => {
     }).filter(Boolean);
     return rows.length ? el("div", {class: "evidence-media", "aria-label": "证据附件"}, ...rows) : null;
   };
-  const timeline = el("section", {class: "timeline", "aria-label": "庭审时间线"});
+  const summaryStages = [["investigation", "法庭调查"], ["debate", "法庭辩论"]];
+  const stageSummary = run.summaries ? el("details", {class: "stage-summary", open: ""},
+    el("summary", {}, "庭审阶段小结"),
+    ...summaryStages.map(([key, label]) => {
+      const item = run.summaries[key];
+      return item ? el("div", {class: "summary-block"}, el("h3", {}, label),
+        text(item.summary, "speech"),
+        item.points?.length ? el("ol", {}, ...item.points.map(point => el("li", {}, text(point)))) : null) : null;
+    })) : null;
+  const timeline = el("section", {class: "timeline", "aria-label": "庭审时间线"}, stageSummary);
   let lastPhase;
   for (const event of run.events) {
     if (event.phase !== lastPhase) {
