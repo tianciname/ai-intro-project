@@ -11,7 +11,7 @@ from PIL import Image
 from fastapi import HTTPException
 
 from court.live import Move, Room, Start, schedule, advance, close, start, test_provider as check_provider
-from court.provider import Provider, ProviderError, context_for, endpoint
+from court.provider import Provider, ProviderError, context_for, endpoint, generate
 from court.schemas import Docket, Evidence
 from court.server import EXAMPLES, PUBLIC, ROOT, configuration
 from court.hearing import simulate
@@ -184,6 +184,16 @@ class ModelIntegration(unittest.TestCase):
             finally:
                 server.shutdown()
                 t.join(3)
+
+    def test_topic_is_restored_when_the_model_repeats_the_question(self):
+        # 真实调用里模型偶尔会回抄争点问句或给编号加引号，按唯一匹配还原。
+        report = simulate(EXAMPLES[0])
+        finding = report["findings"][0]
+        reply = {"speech": "先核对借款合意与交付。", "topic": "“" + finding["question"] + "”",
+                 "refs": [], "laws": [], "reply": None}
+        with patch("court.provider.chat", return_value=reply):
+            event = generate(Provider(model="test"), schedule(1)[0], EXAMPLES[0], [], report)
+        self.assertEqual(event["topic"], finding["key"])
 
     def test_invalid_replies_do_not_advance_and_can_resume_offline(self):
         state = start(Start(docket=EXAMPLES[0], seat="court", rounds=1))

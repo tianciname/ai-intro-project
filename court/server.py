@@ -1,6 +1,10 @@
 import json
+import os
 from pathlib import Path
 import subprocess
+from contextlib import asynccontextmanager
+from threading import Event, Thread
+from typing import Literal
 
 from pydantic import Field
 from dotenv import load_dotenv
@@ -10,18 +14,48 @@ from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+import psycopg
+from pymongo.errors import PyMongoError
 
 from . import model, ocr
 from .hearing import PHASES, ROLES, simulate
-from .law import catalog
-from .schemas import Docket
+from .law import LAWS, catalog
+from .rag import get_case_retriever, get_law_retriever
+from .schemas import Docket, Input
 from .live import router
+from .accounts import router as account_router
+from .workspace import MAX_UPLOAD, router as workspace_router
+from .persistent import router as persistent_router
+from .jobs import router as job_router, run_worker
+from .storage import StorageUnavailable, enabled as storage_enabled
 
 ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env")
-app = FastAPI(title="听讼 · 模拟法庭", docs_url=None, redoc_url=None, openapi_url=None)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
+
+
+@asynccontextmanager
+async def lifespan(app):
+    stop = Event()
+    worker = Thread(target=run_worker, args=(stop,), daemon=True) if storage_enabled() else None
+    if worker:
+        worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        if worker:
+            await run_in_threadpool(worker.join, 3)
+
+
+app = FastAPI(title="听讼 · 模拟法庭", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=[
+    host.strip() for host in os.getenv("COURT_ALLOWED_HOSTS", "127.0.0.1,localhost,[::1]").split(",")
+])
 app.include_router(router)
+app.include_router(account_router)
+app.include_router(workspace_router)
+app.include_router(persistent_router)
+app.include_router(job_router)
 app.mount("/static", StaticFiles(directory=ROOT / "web"), name="web")
 
 
@@ -35,13 +69,16 @@ PUBLIC = {c["id"]: c for c in load_data("casebook.json") + load_data("public_cas
 
 @app.middleware("http")
 async def local(request: Request, call_next):
-    if request.method == "POST":
+    if request.method in {"POST", "PUT", "DELETE"}:
         origin = request.headers.get("origin")
         if (origin and origin != str(request.base_url).rstrip("/")) or request.headers.get("x-court") != "1":
             return JSONResponse({"detail": "仅接受本地工作台发起的请求。"}, status_code=403)
         length = request.headers.get("content-length", "")
         limit = ocr.MAX_BYTES if request.url.path == "/api/ocr" else 1_500_000
-        if not length.isdecimal() or len(length) > 9 or int(length) > limit:
+        if request.url.path.startswith("/api/cases/") and request.url.path.endswith("/materials"):
+            limit = MAX_UPLOAD
+        if (length and (not length.isdecimal() or len(length) > 9 or int(length) > limit)
+                or not length and request.method in {"PUT", "POST"} and limit != MAX_UPLOAD):
             return JSONResponse({"detail": "请检查材料大小。"}, status_code=413)
     response = await call_next(request)
     response.headers["Content-Security-Policy"] = (
@@ -51,6 +88,17 @@ async def local(request: Request, call_next):
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
+
+
+@app.exception_handler(StorageUnavailable)
+async def missing_storage(request, exc):
+    return JSONResponse({"detail": str(exc)}, status_code=503)
+
+
+@app.exception_handler(psycopg.OperationalError)
+@app.exception_handler(PyMongoError)
+async def unavailable_storage(request, exc):
+    return JSONResponse({"detail": "数据服务暂时不可用，请稍后重试。"}, status_code=503)
 
 
 @app.exception_handler(RequestValidationError)
@@ -64,16 +112,46 @@ async def bad_input(request, exc):
 
 @app.get("/")
 def home():
+    return FileResponse(ROOT / "web/workspace.html")
+
+
+@app.get("/demo")
+def demo():
     return FileResponse(ROOT / "web/index.html")
 
 
 @app.get("/api/config")
 def configuration():
-    return {**catalog(), "manifest":load_data("manifest.json"), "roles": ROLES, "phases": PHASES, "examples": EXAMPLES, "model": model.config(),
+    law_retriever = get_law_retriever()
+    return {**catalog(), "manifest":load_data("manifest.json"),
+            "roles": ROLES | {"witness": "证人", "expert": "鉴定人"}, "phases": PHASES, "examples": EXAMPLES, "model": model.config(),
+            "rag": {"mode": law_retriever.index.mode, "law_count": len(LAWS), "law_corpus": len(law_retriever.records),
+                    "chunk_threshold": 800},
             "ocr": ocr.available(), "public": [
                 {k:v for k,v in c.items() if k != "target"} | {"title": c["docket"]["title"],
                      "docket": Docket.model_validate(c["docket"]).model_copy(update={"use_model": False}).model_dump()}
                 for c in PUBLIC.values()]}
+
+
+class RagQuery(Input):
+    query: str = Field(min_length=1, max_length=600)
+    kind: Literal["loan", "general", "copyright"] = "general"
+    top_k: int = Field(default=5, ge=1, le=12)
+    exclude_case_id: str = Field(default="", max_length=40)
+
+
+@app.post("/api/rag/search")
+def rag_search(query: RagQuery):
+    """只读检索：法条与类案要旨，不含任何案卷材料。"""
+    law_hits = get_law_retriever().search(query.query, kind=query.kind, top_k=query.top_k)
+    case_hits = get_case_retriever().search(query.query, kind=query.kind,
+                                            exclude_case_id=query.exclude_case_id, top_k=3)
+    return {"mode": get_law_retriever().index.mode,
+            "laws": [{"code": hit.doc_id, "title": hit.meta["title"], "number": hit.meta["number"],
+                      "version": hit.meta.get("version", ""), "summary": hit.meta["summary"],
+                      "score": round(hit.score, 3)} for hit in law_hits],
+            "cases": [{"id": hit.doc_id, "title": hit.meta["title"], "rule": hit.meta["rule"],
+                       "score": round(hit.score, 3)} for hit in case_hits]}
 
 
 class Draft(Docket):

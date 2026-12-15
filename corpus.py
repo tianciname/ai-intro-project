@@ -125,12 +125,51 @@ def prepare(text, source):
     return dest
 
 
+RAG_BENCHMARK = [
+    ("loan", "民间借贷约定利率超过一年期 LPR 四倍司法保护上限", {"L25"}),
+    ("loan", "借款人未按期返还借款，出借人主张逾期利息与资金占用损失", {"C676", "L28"}),
+    ("loan", "仅凭银行转账凭证起诉，被告抗辩系清偿旧债或其他债务", {"L16"}),
+    ("loan", "自然人之间借款合同何时成立，实际交付款项的证明", {"C679"}),
+    ("copyright", "作品上署名的自然人是否推定为作者，署名与相反证明", {"A12"}),
+    ("copyright", "未经许可在信息网络上传播他人作品并删除权利管理信息", {"A53", "A10"}),
+    ("copyright", "使用他人作品订立许可使用合同的授权范围与付酬标准", {"A25"}),
+    ("general", "一方不履行合同义务构成违约，请求继续履行或赔偿损失", {"C577"}),
+    ("general", "约定的违约金过分高于实际损失，请求适当减少违约金", {"C585"}),
+    ("general", "承租人无正当理由拖欠租金，经催告后出租人解除租赁合同", {"C722"}),
+    ("general", "向人民法院请求保护民事权利的三年诉讼时效期间", {"C188"}),
+    ("general", "无法与原件核对的复印件或存疑电子数据能否单独认定事实", {"Z90"}),
+]
+
+
+def evaluate_rag(top_k: int = 5) -> dict:
+    """法条检索的 Recall@k 与 MRR，样本为人工挑选的典型问句。"""
+    from court.rag import get_law_retriever
+
+    retriever = get_law_retriever()
+    hits_at_k = 0
+    reciprocal_rank = 0.0
+    details = []
+    for kind, query, expected in RAG_BENCHMARK:
+        codes = [hit.doc_id for hit in retriever.search(query, kind=kind, top_k=top_k)]
+        rank = next((index for index, code in enumerate(codes, 1) if code in expected), None)
+        if rank is not None:
+            hits_at_k += 1
+            reciprocal_rank += 1.0 / rank
+        details.append({"kind": kind, "query": query, "expected": sorted(expected),
+                        "top": codes, "rank": rank})
+    total = len(RAG_BENCHMARK)
+    return {"mode": retriever.index.mode, "total": total,
+            "recall_at_k": round(hits_at_k / total, 4),
+            "mrr": round(reciprocal_rank / total, 4), "details": details}
+
+
 def main():
     parser = argparse.ArgumentParser(description="听讼 · 案例整理和回测")
     args = parser.add_mutually_exclusive_group(required=True)
     args.add_argument("--file", type=Path, help="获准使用的 UTF-8 TXT 或 HTML")
     args.add_argument("--url", help="单篇公开法院文章，先检查站点规则")
     args.add_argument("--evaluate", action="store_true", help="只运行已人工整理的样本")
+    args.add_argument("--evaluate-rag", action="store_true", help="评估法条检索 Recall@5 与 MRR")
     cmd = parser.parse_args()
     if cmd.evaluate:
         from court.server import PUBLIC, replay
@@ -138,6 +177,13 @@ def main():
             r = replay(key)
             print(key, r["target"]["check"], "符合预设" if r["matched"] else "未匹配",
                   "\n  系统：", r["report"]["headline"], "\n  参照：", r["target"]["result"])
+        return
+    if cmd.evaluate_rag:
+        res = evaluate_rag(top_k=5)
+        print(f"RAG 模式: {res['mode']} | 样本 {res['total']} | Recall@5: {res['recall_at_k']:.2%} | MRR: {res['mrr']:.4f}")
+        for item in res["details"]:
+            mark = f"命中 #{item['rank']}" if item["rank"] else "未命中"
+            print(f"  [{item['kind']}] {mark} | 期望 {item['expected']} | 召回 {item['top']} | {item['query']}")
         return
     try:
         if cmd.file:
