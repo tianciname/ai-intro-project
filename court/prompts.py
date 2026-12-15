@@ -16,7 +16,8 @@ SKILL_PATH = Path(__file__).resolve().parents[1] / "skills" / "court-procedure" 
 
 ALL_ROLES = ("judge", "p", "d", "p_lawyer", "d_lawyer", "witness", "expert")
 GUIDE_KEYS = ("speech", "topic", "refs", "laws", "reply")
-PROCEDURE_ACTIONS = {"open", "statement", "debate", "ask", "source_review", "answer", "final", "review"}
+PROCEDURE_ACTIONS = {"open", "statement", "present", "challenge", "debate", "ask",
+                     "source_review", "answer", "supplement", "final", "review"}
 
 
 @lru_cache
@@ -85,7 +86,7 @@ def system_prompt(role, action, verdict=False):
     if role == "judge":
         skill = "\n【庭审流程手册】\n" + procedure_skill()["body"] + "\n"
     elif role.endswith("_lawyer"):
-        skill = skill_section("辩论与质证")
+        skill = skill_section("举证与质证") + skill_section("辩论与质证")
     return (PERSONAS[role] + "\n" + ROLE_STEPS.get(role, "")
             + skill + GUIDE + (VERDICT_GUIDE if verdict else ""))
 

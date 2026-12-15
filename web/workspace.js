@@ -625,6 +625,41 @@ function renderRun(run) {
   state.run = run;
   const automation = state.automation?.id === run.id ? state.automation : null;
   const roleCode = role => role.startsWith("p") ? "plaintiff" : role.startsWith("d") ? "defendant" : role;
+  const speechBody = event => {
+    const points = Array.isArray(event.points) ? event.points.filter(Boolean) : [];
+    const body = String(event.content || "").replace(/^\s*#\s*\d+\s*[，,。:：]?\s*/, "").trim();
+    if (points.length) {
+      const list = el("ol", {class: "speech-points"}, ...points.map(point => el("li", {}, point)));
+      const recap = points.join("").replace(/\s+/g, "");
+      if (body && body.replace(/\s+/g, "") !== recap) {
+        return el("div", {}, list, el("details", {class: "speech-full"},
+          el("summary", {}, "展开完整发言"), text(body, "speech")));
+      }
+      return list;
+    }
+    const lines = body.split(/\n+/).map(line => line.trim()).filter(Boolean);
+    return lines.length > 1 ? el("div", {class: "speech-lines"}, ...lines.map(line => text(line, "speech"))) :
+      text(body, "speech");
+  };
+  const mediaStrip = sources => {
+    const rows = sources.map(evidence => {
+      const material = (state.case?.materials || []).find(item => item.evidence_code === evidence.id);
+      if (!material) return null;
+      const type = material.media_type || "";
+      if (type.startsWith("image/")) {
+        const thumb = el("img", {src: caseUrl() + "/materials/" + material.id + "/file",
+          alt: evidence.id + " 原件", loading: "lazy"});
+        const open = button("", () => previewUpload(material), "evidence-thumb");
+        open.setAttribute("aria-label", "查看原件：" + evidence.name);
+        open.append(thumb);
+        return open;
+      }
+      const action = type.startsWith("audio/") ? "播放音频" :
+        type.startsWith("video/") ? "播放视频" : "查看原件";
+      return button(action + " · " + evidence.id, () => previewUpload(material), "attachment-chip");
+    }).filter(Boolean);
+    return rows.length ? el("div", {class: "evidence-media", "aria-label": "证据附件"}, ...rows) : null;
+  };
   const timeline = el("section", {class: "timeline", "aria-label": "庭审时间线"});
   let lastPhase;
   for (const event of run.events) {
@@ -664,8 +699,8 @@ function renderRun(run) {
         ...event.rag.laws.map(code => tag((state.config.laws[code]?.title || code) + " " + code))) : null,
       (event.rag.chunks || []).length ? text("材料片段：" + event.rag.chunks.join("、"), "muted") : null,
       (event.rag.cases || []).length ? text("参考类案：" + event.rag.cases.join("、"), "muted") : null) : null,
-    reason && event.role === "judge" && !event.procedural ? el("div", {class: "basis-item"}, el("strong", {}, "闭庭时的规则复核"),
-      text(reason.reason)) : null,
+    reason && event.role === "judge" && event.action === "review" ?
+      el("div", {class: "basis-item"}, el("strong", {}, "闭庭时的规则复核"), text(reason.reason)) : null,
     !event.procedural && !sources.length && !event.laws.length ? text("本次发言未引用具体材料或条文。", "muted") : null);
     const role = state.config.roles[event.role];
     timeline.append(el("article", {class: "statement " + roleCode(event.role) + (event.role === run.seat ? " mine" : ""), id: "turn-" + event.seq},
@@ -673,15 +708,15 @@ function renderRun(run) {
       el("div", {class: "statement-content"}, el("header", {class: "meta"},
         el("strong", {}, role), tag(origin, event.origin === "model" || event.procedural ? "model" : ""),
         el("span", {class: "sequence"}, "#" + event.seq)),
-      text(event.content, "speech"), refs.length ? el("div", {class: "inline-refs"}, ...refs) : null,
+      speechBody(event), mediaStrip(sources), refs.length ? el("div", {class: "inline-refs"}, ...refs) : null,
       event.role === "clerk" ? null : details)));
   }
   const sidebar = el("aside", {class: "hearing-sidebar", "aria-label": "本轮操作"});
   const canPractice = Boolean(state.case.practice && !run.parent_id);
   const issued = run.result?.verdict;
-  const result = run.result ? panel("result-hero", el("div", {class: "row"}, el("h2", {}, "模拟判决结果"),
+  const result = run.result ? panel("result-hero", el("div", {class: "row"}, el("h2", {}, "模拟宣判结果"),
     tag(run.parent_id ? "补证推演" : "原庭审", "green")),
-    text("基于本场庭审已提交的材料，仅供模拟参考。", "muted"),
+    text("以下为公开宣判内容；评议意见仅供模拟参考，不作为真实判决。", "muted"),
     issued?.length ? verdictItems(issued, run) :
       text("这场历史庭审保存了法官评议。可以按原庭审材料补充生成逐项结果。", "muted"),
     !issued?.length && run.model_id !== "local" ? button("补充生成模拟判决", async () => {

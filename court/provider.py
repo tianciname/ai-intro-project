@@ -215,6 +215,26 @@ def topic_key(value, topics):
     return matches[0] if len(matches) == 1 else None
 
 
+def split_points(text, limit=5):
+    """模型没给 points 时，按句号、分号拆成可读的短句。"""
+    chunks = [item.strip() for item in re.split(r"(?<=[。；！？])", text or "") if item.strip()]
+    if not chunks:
+        return []
+    if len(chunks) > limit:
+        size = (len(chunks) + limit - 1) // limit
+        chunks = ["".join(chunks[index:index + size]) for index in range(0, len(chunks), size)]
+    return chunks[:limit]
+
+
+def clean_points(raw, content):
+    if isinstance(raw, list):
+        points = [item.strip() for item in raw
+                  if isinstance(item, str) and 1 <= len(item.strip()) <= 220]
+        if len(points) >= 2:
+            return points[:6]
+    return split_points(content)
+
+
 def generate(provider, step, case, history, report, *, require_verdict=False, rag_bundle=None):
     ctx = context_for(case, step, history, report, rag_bundle=rag_bundle)
     raw = chat(provider, system_prompt(step["role"], step["action"], verdict=require_verdict), ctx)
@@ -225,6 +245,8 @@ def generate(provider, step, case, history, report, *, require_verdict=False, ra
     content = raw.get("speech")
     if not isinstance(content, str) or not content.strip() or len(content) > 1600:
         raise ProviderError("模型缺少有效的发言正文。")
+    # 模型偶尔把回应序号写进正文开头，序号已单列，正文里去掉。
+    content = re.sub(r"^\s*#\s*\d+\s*[，,。:：]?\s*", "", content)
     if re.search(r"第\s*[一二三四五六七八九十百千万零〇两0-9]+\s*条(?!发言)|<think>|https?://", content, re.I):
         raise ProviderError("模型未遵守引文格式，已阻止该发言。请重试。")
     valid_refs = {item["编号"] for item in ctx["材料"]}
@@ -235,7 +257,8 @@ def generate(provider, step, case, history, report, *, require_verdict=False, ra
         raise ProviderError("模型没有选择本案允许的争点，请重试。")
     if reply is not None and (type(reply) is not int or not 1 <= reply <= len(history)):
         raise ProviderError("模型回应了不存在的发言，已拦截。")
-    event = dict(content=content.strip(), topic=topic, reply=reply)
+    event = dict(content=content.strip(), topic=topic, reply=reply,
+                 points=clean_points(raw.get("points"), content))
     basis = raw.get("basis", "")
     if isinstance(basis, str) and basis.strip() and len(basis) <= 600:
         event["analysis_summary"] = basis.strip()

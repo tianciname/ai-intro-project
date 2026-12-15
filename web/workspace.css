@@ -315,6 +315,27 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .statement.mine .inline-refs { justify-content: flex-end; }
 .statement.mine .statement-basis { background: #e2e8fb; }
 .statement.mine + .statement.mine { border-top: 0; }
+/* 发言按要点分条显示，避免一大段话看不出主次。 */
+.speech-points { counter-reset: point; list-style: none; margin: .35rem 0 .15rem; padding: 0; display: grid; gap: .3rem; }
+.speech-points li { counter-increment: point; position: relative; padding-left: 1.65rem; line-height: 1.65; }
+.speech-points li::before {
+  content: counter(point); position: absolute; left: 0; top: .18rem;
+  width: 1.15rem; height: 1.15rem; border-radius: 50%;
+  display: grid; place-items: center; background: #e7ecff; color: #3450b5;
+  font-size: .68rem; font-weight: 600;
+}
+.statement.mine .speech-points li::before { background: #fff; }
+.speech-lines > p { margin: .2rem 0; }
+.speech-full { margin-top: .35rem; }
+.speech-full summary { cursor: pointer; font-size: .78rem; color: #5a6478; }
+.speech-full p { margin-top: .35rem; padding: .55rem .65rem; background: rgba(52, 80, 181, .04); border-radius: .45rem; }
+.evidence-media { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-top: .45rem; }
+.evidence-thumb {
+  width: 76px; height: 56px; padding: 0; overflow: hidden; cursor: zoom-in;
+  border: 1px solid rgba(52, 80, 181, .25); border-radius: .45rem; background: #fff;
+}
+.evidence-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.attachment-chip { font-size: .78rem; }
 .basis-item { border-top: 1px solid #dce2ef; padding: .45rem 0; }
 .basis-item p { margin-top: .2rem; }
 .basis-item button { min-height: 32px; }

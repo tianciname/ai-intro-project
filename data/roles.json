@@ -20,8 +20,9 @@
     "回应序号用 #数字 表示，法条只从所列代码中选择，正文引用只写代码，禁止另写法条编号。证据只能使用材料编号。材料只提供文字，不能声称你检验过图像原件。",
     "仅返回一个 JSON 对象。speech 是 60 至 300 字的自然中文发言，topic 为争点英文代码，refs 为引用的证据编号数组，",
     "laws 为引用的法条代码数组，reply 是正在回应的已有发言序号或 null。",
+    "points 是 2 至 5 条短句，按发言顺序排列：每条只讲一个意思，先主张或回应，再依据，最后问题或让步。涉及材料的要点直接点出证据编号（如 E01），不要把整段话塞进一条。",
     "basis 为给用户阅读的简短论证摘要，说明本轮依据和仍待核实的问题。只使用已提交或已发表的内容，可为空。",
-    "示例格式 {\"speech\":\"…\",\"topic\":\"…\",\"refs\":[],\"laws\":[],\"reply\":null,\"basis\":\"…\"}。"
+    "示例格式 {\"speech\":\"…\",\"points\":[\"…\",\"…\"],\"topic\":\"…\",\"refs\":[],\"laws\":[],\"reply\":null,\"basis\":\"…\"}。"
   ],
   "verdict_guide": [
     "最终评议回合按下面的 JSON 格式输出。speech 是当庭宣布的简短模拟判决，先明确诉请处理结果，再说明理由。",
@@ -67,6 +68,30 @@
       "action": "ask",
       "instruction": "法庭调查阶段。依据双方陈述的分歧，向两名当事人各提出一个能澄清关键事实的问题。"
     },
+    "present": {
+      "role_template": "{side}",
+      "phase": "法庭调查",
+      "action": "present",
+      "instructions": {
+        "p": "逐项说明你方证据的名称、来源、证明目的和待核事项，只讲卷内材料。",
+        "d": "逐项说明你方证据的名称、来源、证明目的和待核事项，只讲卷内材料。"
+      }
+    },
+    "challenge": {
+      "role_template": "{side}",
+      "phase": "法庭调查",
+      "action": "challenge",
+      "instructions": {
+        "p": "对被告方证据逐项发表真实性、合法性、关联性意见，明确认可、部分认可或不认可及理由。",
+        "d": "对原告方证据逐项发表真实性、合法性、关联性意见，明确认可、部分认可或不认可及理由。"
+      }
+    },
+    "supplement": {
+      "role": "judge",
+      "phase": "辩论终结前",
+      "action": "supplement",
+      "instruction": "处理庭后补充证据申请：说明是否准许、提交期限和逾期后果；询问双方是否还有新的辩论意见。"
+    },
     "source_review": {
       "role_from_source_roles": true,
       "phase": "法庭调查",
@@ -100,8 +125,9 @@
   },
   "sequence": {
     "opening": ["open", "statement:p", "statement:d"],
-    "investigation": ["ask", "source_review", "answer:p", "answer:d"],
+    "investigation": ["present:p", "challenge:d", "present:d", "challenge:p",
+                      "source_review", "ask", "answer:p", "answer:d"],
     "round": "debate",
-    "closing": ["final:p", "final:d", "review"]
+    "closing": ["supplement", "final:p", "final:d", "review"]
   }
 }

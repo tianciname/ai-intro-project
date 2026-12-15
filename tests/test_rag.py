@@ -95,7 +95,7 @@ class RagRetrievalTest(unittest.TestCase):
             ],
         )
         report = simulate(case)
-        step = schedule(1)[3]  # p_lawyer debate
+        step = next(item for item in schedule(1) if item["action"] == "debate")  # p_lawyer debate
         bundle = retrieve_for_turn(case, step, [], report)
         ctx = context_for(case, step, [], report, rag_bundle=bundle)
         self.assertIn("C585", ctx["条文"])

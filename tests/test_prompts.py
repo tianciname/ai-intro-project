@@ -17,13 +17,16 @@ class PromptConfig(unittest.TestCase):
     def test_schedule_keeps_procedure_order(self):
         plan = prompts.schedule(2)
         self.assertEqual([step["role"] for step in plan],
-                         ["judge", "p", "d", "judge", "p", "d",
-                          "p_lawyer", "d_lawyer", "d_lawyer", "p_lawyer", "p", "d", "judge"])
+                         ["judge", "p", "d", "p", "d", "d", "p", "judge", "p", "d",
+                          "p_lawyer", "d_lawyer", "d_lawyer", "p_lawyer",
+                          "judge", "p", "d", "judge"])
         self.assertEqual(plan[0]["action"], "open")
-        self.assertEqual(plan[3]["action"], "ask")
+        self.assertEqual(plan[3]["action"], "present")
         self.assertEqual(plan[3]["phase"], "法庭调查")
-        self.assertEqual(plan[6]["phase"], "第 1 轮辩论")
-        self.assertEqual(plan[8]["phase"], "第 2 轮辩论")
+        self.assertEqual(plan[7]["action"], "ask")
+        self.assertEqual(plan[10]["phase"], "第 1 轮辩论")
+        self.assertEqual(plan[12]["phase"], "第 2 轮辩论")
+        self.assertEqual(plan[-4]["action"], "supplement")
         self.assertEqual([step["action"] for step in plan[-3:-1]], ["final", "final"])
         self.assertEqual(plan[-1]["action"], "review")
 
@@ -36,10 +39,10 @@ class PromptConfig(unittest.TestCase):
     def test_source_roles_expand_during_the_investigation(self):
         plan = prompts.schedule(1, ("witness", "expert"))
         roles = [step["role"] for step in plan]
-        self.assertEqual(roles[3:6], ["judge", "witness", "expert"])
-        self.assertEqual(plan[3]["action"], "ask")
-        self.assertEqual(plan[4]["action"], "source_review")
-        self.assertEqual(len(plan), 13)
+        self.assertEqual(roles[7:9], ["witness", "expert"])
+        self.assertEqual(plan[7]["action"], "source_review")
+        self.assertEqual(plan[9]["action"], "ask")
+        self.assertEqual(len(plan), 18)
 
     def test_investigation_precedes_debate(self):
         plan = prompts.schedule(2)

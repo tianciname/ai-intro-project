@@ -10,7 +10,8 @@ from unittest.mock import patch
 from PIL import Image
 from fastapi import HTTPException
 
-from court.live import Move, Room, Start, schedule, advance, close, start, test_provider as check_provider
+from court.live import (Move, Room, Start, schedule, advance, close, start, local_turn, split_points,
+                        test_provider as check_provider)
 from court.provider import Provider, ProviderError, context_for, endpoint, generate
 from court.schemas import Docket, Evidence
 from court.server import EXAMPLES, PUBLIC, ROOT, configuration
@@ -33,7 +34,7 @@ class Interactive(unittest.TestCase):
                     else:
                         room.advance(Move(revision=room.index))
                 r = room.final
-                self.assertEqual(0 if seat == "court" else 2 if seat.endswith("lawyer") else 3,
+                self.assertEqual(0 if seat == "court" else 2 if seat.endswith("lawyer") else 5,
                                  sum(e["origin"] == "human" for e in room.events))
                 self.assertEqual(r["closing"], room.events[-2]["content"])
                 self.assertEqual(r["events"], room.events)
@@ -64,6 +65,19 @@ class Interactive(unittest.TestCase):
         self.assertEqual(room.case.plaintiff, correct.speech)
         with self.assertRaises(HTTPException):
             room.advance(correct)
+
+    def test_supplement_answers_pending_request(self):
+        self.assertEqual(split_points("1. 我收到80万元\n2. 但这不是借款。"),
+                         ["我收到80万元", "但这不是借款。"])
+        case = EXAMPLES[0]
+        step = next(item for item in schedule(1) if item["action"] == "supplement")
+        history = [{"role": "d", "content": "我申请补充提交80万元的会计凭证，庭后提供。",
+                    "procedural": False, "seq": 7}]
+        turn = local_turn(case, step, history, simulate(case))
+        self.assertIn("会计凭证", turn["content"])
+        self.assertIn("准许", turn["content"])
+        self.assertIn("三日", turn["content"])
+        self.assertGreaterEqual(len(turn["points"]), 3)
 
     def test_material_can_change_review_and_link_to_statement(self):
         case = EXAMPLES[0].model_copy(update={"evidence":[]})
@@ -182,8 +196,8 @@ class ModelIntegration(unittest.TestCase):
                                     and item[2]["已发表"][-1]["content"] == "原告律师第二次当庭回应"
                                     for item in log))
                 self.assertIn("证据复核摘要", log[-1][2])
-                self.assertEqual(room.final["model_moves"], 11)
-                self.assertEqual(len(log), 12)
+                self.assertEqual(room.final["model_moves"], 16)
+                self.assertEqual(len(log), 17)
                 self.assertNotIn("temporary-dummy-key", repr(room))
                 self.assertEqual(room.events[1]["origin"], "model")
             finally:

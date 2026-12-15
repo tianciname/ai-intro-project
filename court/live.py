@@ -41,6 +41,18 @@ def schedule(rounds, source_roles=()):
     return prompts.schedule(rounds, source_roles)
 
 
+def split_points(text, limit=5):
+    """把一段发言拆成便于阅读的短句；模型返回 points 时优先使用模型的。"""
+    chunks = [re.sub(r"^\s*(?:[-*·]|\d+[.、)])\s*", "", item).strip()
+              for item in re.split(r"(?<=[。；！？])|\n+", text or "")]
+    chunks = [item for item in chunks if item]
+    if not chunks:
+        return []
+    if len(chunks) > limit:
+        size = (len(chunks) + limit - 1) // limit
+        chunks = ["".join(chunks[index:index + size]) for index in range(0, len(chunks), size)]
+    return chunks[:limit]
+
 def local_turn(case, step, history, report):
     role, action = step["role"], step["action"]
     fs = report["findings"]
@@ -88,6 +100,50 @@ def local_turn(case, step, history, report):
         excerpt = " ".join(f"{e.id}《{e.name}》记载：“{e.text[:240]}”" for e in items[:3])
         speech = (excerpt + "。材料未交代的情况需要另行核实。") if items else "这次推演未提交该类材料。"
         return dict(content=speech, topic=None, refs=[e.id for e in items[:3]], laws=[], reply=reply)
+    elif action == "present":
+        own = [e for e in case.evidence if e.side == side]
+        if own:
+            speech = "我方举证：" + "；".join(
+                f"{e.id}《{e.name}》，来源为{e.source or '卷内材料'}，证明{TOPICS[e.topics[0]].title if e.topics else '本案事实'}"
+                for e in own[:4]) + "。请对方质证。"
+        else:
+            speech = "我方目前没有已登记的证据，相关事实以陈述为准。"
+        return dict(content=speech, topic=(own[0].topics[0] if own and own[0].topics else None),
+                    refs=[e.id for e in own], laws=[], reply=reply)
+    elif action == "challenge":
+        other = [e for e in case.evidence if e.side != side]
+        if other:
+            speech = "对对方证据逐项质证：" + "；".join(
+                f"{e.id}《{e.name}》，{('已核对原件' if e.status == 'checked' else '尚未核对原件')}，"
+                f"{'认可其真实性，但对证明目的有异议' if e.status == 'checked' else '不认可其单独证明待证事实'}"
+                for e in other[:4]) + "。"
+        else:
+            speech = "对方目前没有已登记的证据，无需质证。"
+        return dict(content=speech, topic=(other[0].topics[0] if other and other[0].topics else None),
+                    refs=[e.id for e in other], laws=[], reply=reply)
+    elif action == "supplement":
+        requests = []
+        for item in history:
+            if item["role"][0] not in ("p", "d") or item.get("procedural"):
+                continue
+            for sentence in split_points(item.get("content", ""), 8):
+                if re.search(r"申请补充|申请提交|庭后.{0,8}(提交|提供|补交)|补充证据|补充提交", sentence):
+                    requests.append((item["role"], sentence))
+        requests = requests[-2:]
+        if requests:
+            who = "、".join(dict.fromkeys("原告" if role == "p" else "被告" for role, _ in requests))
+            ask = "；".join(sentence[:60] for _, sentence in requests)
+            points = [f"本庭已收到{who}的庭后补充证据申请：{ask}。",
+                      f"准许{who}在庭后三日内向书记员提交，并书面说明证据来源、形成时间和证明目的；逾期未提交的，视为没有该证据。",
+                      "补充材料到卷后，本庭将副本送达对方，并在三日内组织书面质证；未经质证的材料不进入评议。",
+                      "双方现在还有无新的辩论意见？没有则进入最后陈述。"]
+            speech = "".join(points)
+        else:
+            points = ["双方均未提出庭后补充证据申请。",
+                      "如庭后确需提交新证据，应在三日内书面说明理由；是否准许由本庭另行审查。",
+                      "双方现在还有无新的辩论意见？没有则进入最后陈述。"]
+            speech = "".join(points)
+        return dict(content=speech, topic=None, refs=[], laws=[], reply=reply, points=points)
     elif action == "answer":
         question = questions[-1]
         reply = question["seq"]
@@ -139,6 +195,8 @@ class Room:
         self.clerk(f"案卷《{self.case.title}》已登记，庭前材料 {len(self.case.evidence)} 份。按发言顺序记录。","开庭")
 
     def log(self, role, phase, origin, **message):
+        if not message.get("procedural") and message.get("content"):
+            message.setdefault("points", split_points(message["content"]))
         event = dict(seq=len(self.events)+1, phase=phase, role=role, origin=origin,
                      model=origin=="model", **message)
         self.events.append(event)
@@ -160,7 +218,7 @@ class Room:
         if any(entry["phase"] == phase for entry in self.plan):
             return
         at = next((index for index, entry in enumerate(self.plan)
-                   if entry["action"] in {"final", "review"}), len(self.plan))
+                   if entry["action"] in {"supplement", "final", "review"}), len(self.plan))
         self.plan = self.plan[:at] + prompts.round_plan(number) + self.plan[at:]
 
     def moderate(self, provider, require_model=False):
@@ -168,7 +226,7 @@ class Room:
             return
         step = self.plan[self.index]
         last = self.plan[self.index - 1]
-        at_boundary = (step["action"] in {"review", "final"} or
+        at_boundary = (step["action"] in {"supplement", "review", "final"} or
                        step["action"] == "debate" and step["phase"] != last["phase"])
         if not at_boundary:
             return
@@ -185,7 +243,7 @@ class Room:
         if decision["action"] == "review":
             # 提前收束时仍要保留最后陈述和评议，不能直接跳到判决。
             tail = [entry for entry in self.plan[self.index:]
-                    if entry["action"] in {"final", "review"}]
+                    if entry["action"] in {"supplement", "final", "review"}]
             self.plan = self.plan[:self.index] + tail
         else:
             number = completed + 1
@@ -207,12 +265,12 @@ class Room:
         completed = len(completed_debates(self.events))
         if self.debate_decisions[-1]["rounds"] != completed:
             return
-        if next_step["action"] not in {"debate", "final", "review"} or \
+        if next_step["action"] not in {"debate", "supplement", "final", "review"} or \
                 next_step["phase"] == last_step["phase"]:
             return
         # 新证据可能让法官从继续改判为收束，因此收回未开始的门槛外回合，重新主持。
         closing = [entry for entry in self.plan[self.index:]
-                   if entry["action"] in {"final", "review"}]
+                   if entry["action"] in {"supplement", "final", "review"}]
         self.plan = self.plan[:self.index] + closing
         self.debate_decisions.pop()
         self.moderate(moderator, require_model=require_model)
@@ -303,8 +361,21 @@ class Room:
         self.index += 1
         self.moderate(moderator or move.provider, require_model=require_model)
         if self.index == len(self.plan):
-            self.clerk(f"已记录 {len(self.events)} 条发言及登记事项，案卷现有 {len(self.case.evidence)} 份材料。记录结束。","归纳与评议")
             r = simulate(self.case)
+            review = self.events[-1]
+            verdict = review.get("verdict")
+            if verdict:
+                points = [f"{item['claim']}：{item['outcome']}。" for item in verdict[:4]]
+                points.append("如不服本判决，可在判决书送达之日起十五日内向本院递交上诉状，并按对方当事人人数提出副本。")
+            else:
+                points = [f"本庭宣判：{r['headline']}。",
+                          "具体理由已记入评议，现予公开。",
+                          "如不服本判决，可在判决书送达之日起十五日内提起上诉。"]
+            self.log("judge", "宣判", "local", content="".join(points), topic=None,
+                     refs=list(dict.fromkeys(ref for item in (verdict or []) for ref in item.get("refs", []))),
+                     laws=list(dict.fromkeys(law for item in (verdict or []) for law in item.get("laws", []))),
+                     reply=review["seq"], points=points, verdict=verdict)
+            self.clerk(f"已记录 {len(self.events)} 条发言及登记事项，案卷现有 {len(self.case.evidence)} 份材料。记录结束。","宣判")
             for f in r["findings"]:
                 relevant = [e for e in self.events if e["topic"]==f["key"] and not e.get("procedural")]
                 f["moves"] = [e["seq"] for e in relevant]
@@ -312,11 +383,12 @@ class Room:
                                   and e["role"][0]!=f["owner"]), None)
                 f["check"] = challenge["content"] if challenge else "本轮未单独质证。建议复核　"+TOPICS[f["key"]].check
             r.update(events=list(self.events), model_moves=sum(e["model"] for e in self.events),
-                     closing=self.events[-2]["content"], seat=self.seat, live=True)
-            if self.events[-2]["origin"] == "model":
-                r["opinion"] = self.events[-2]["content"]
-            if self.events[-2].get("verdict"):
-                r["verdict"] = self.events[-2]["verdict"]
+                     closing=self.events[-2]["content"], seat=self.seat, live=True,
+                     verdict_statement=self.events[-2]["content"])
+            if review["origin"] == "model":
+                r["opinion"] = review["content"]
+            if verdict:
+                r["verdict"] = verdict
             self.final = r
         return self.view()
 
