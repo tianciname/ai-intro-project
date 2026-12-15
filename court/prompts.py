@@ -1,0 +1,178 @@
+"""角色与庭审流程的配置层。
+
+提示词、回合顺序、字数上限都放在 data/roles.json。改完运行
+`python -m court.prompts --baseline` 更新漂移基线，再跑
+`python -m unittest tests.test_prompts` 确认变化是预期的。
+"""
+import hashlib
+import json
+import sys
+from functools import lru_cache
+from pathlib import Path
+
+ROLES_PATH = Path(__file__).resolve().parents[1] / "data" / "roles.json"
+BASELINE_PATH = Path(__file__).resolve().parents[1] / "data" / "prompt_baseline.json"
+
+ALL_ROLES = ("judge", "p", "d", "p_lawyer", "d_lawyer", "witness", "expert")
+GUIDE_KEYS = ("speech", "topic", "refs", "laws", "reply")
+PROCEDURE_ACTIONS = {"open", "statement", "debate", "ask", "source_review", "answer", "review"}
+
+
+@lru_cache
+def document():
+    return json.loads(ROLES_PATH.read_text(encoding="utf-8"))
+
+
+def _paragraphs(key):
+    return "\n" + "\n".join(document()[key]) + "\n"
+
+
+def personas():
+    return dict(document()["personas"])
+
+
+def steps():
+    return dict(document()["steps"])
+
+
+def limits():
+    return dict(document()["limits"])
+
+
+PERSONAS = personas()
+ROLE_STEPS = steps()
+GUIDE = _paragraphs("guide")
+VERDICT_GUIDE = _paragraphs("verdict_guide")
+VERDICT_OUTCOMES = set(document()["outcomes"])
+LIMITS = limits()
+
+
+def system_prompt(role, action, verdict=False):
+    """角色人设 + 角色流程 + 通用约束，与 provider.generate 的拼装方式一致。"""
+    return (PERSONAS[role] + "\n" + ROLE_STEPS.get(role, "")
+            + GUIDE + (VERDICT_GUIDE if verdict else ""))
+
+
+def _procedure(name):
+    spec = document()["procedures"].get(name)
+    if spec is None:
+        raise KeyError("未登记的流程：" + name)
+    return spec
+
+
+def _instruction(spec, side=None, number=None):
+    text = spec.get("instruction")
+    if text is None:
+        text = spec.get("instructions", {}).get(side, "")
+    if number is not None:
+        text = text.format(round=number)
+    return text
+
+
+def _turn(name, side=None, number=None):
+    spec = _procedure(name)
+    if spec.get("role_from_source_roles"):
+        raise ValueError("source_review 需要按案卷来源展开，请用 schedule 生成。")
+    role = spec.get("role") or spec["role_template"].format(side=side)
+    phase = spec.get("phase") or spec["phase_template"].format(round=number)
+    return dict(role=role, phase=phase, action=spec["action"],
+                instruction=_instruction(spec, side=side, number=number))
+
+
+def schedule(rounds, source_roles=()):
+    """按配置里声明的顺序排出回合。轮次交替由 debate.order 决定。"""
+    sequence = document()["sequence"]
+    plan = []
+    for key in sequence["opening"]:
+        name, _, side = key.partition(":")
+        plan.append(_turn(name, side=side or None))
+    for index in range(rounds):
+        number = index + 1
+        debate = _procedure(sequence["round"])
+        order = debate["order"][(number - 1) % len(debate["order"])]
+        phase = debate["phase_template"].format(round=number)
+        for role in order:
+            plan.append(dict(role=role, phase=phase, action=debate["action"],
+                             instruction=debate["instruction"].format(round=number)))
+        if number in sequence.get("after_rounds", []):
+            for key in sequence["after_round"]:
+                name, _, side = key.partition(":")
+                spec = _procedure(name)
+                if spec.get("role_from_source_roles"):
+                    plan.extend(dict(role=role, phase=spec["phase"], action=spec["action"],
+                                     instruction=spec["instruction"]) for role in source_roles)
+                    continue
+                plan.append(_turn(name, side=side or None))
+    for key in sequence["closing"]:
+        plan.append(_turn(key))
+    return plan
+
+
+def validate():
+    """结构校验，返回问题列表。空列表表示配置可用。"""
+    problems = []
+    doc = document()
+    for role in ALL_ROLES:
+        if role not in doc["personas"]:
+            problems.append("缺少角色人设：" + role)
+    procedures = doc["procedures"]
+    for name, spec in procedures.items():
+        action = spec.get("action")
+        if action not in PROCEDURE_ACTIONS:
+            problems.append(f"流程 {name} 的动作未登记：{action}")
+        if not spec.get("instruction") and not all(
+                spec.get("instructions", {}).get(side) for side in ("p", "d")):
+            problems.append(f"流程 {name} 缺少指令")
+        if "phase" not in spec and "phase_template" not in spec:
+            problems.append(f"流程 {name} 缺少阶段名")
+        if "role" not in spec and "role_template" not in spec and not spec.get("role_from_source_roles") \
+                and "order" not in spec:
+            problems.append(f"流程 {name} 缺少角色")
+    for key in doc["sequence"]["opening"] + doc["sequence"]["closing"] + doc["sequence"]["after_round"]:
+        name = key.partition(":")[0]
+        if name not in procedures:
+            problems.append("编排引用了未登记的流程：" + name)
+    if doc["sequence"].get("round") not in procedures:
+        problems.append("编排缺少辩论流程")
+    for key in GUIDE_KEYS:
+        if key not in GUIDE:
+            problems.append("通用约束缺少字段说明：" + key)
+    for outcome in VERDICT_OUTCOMES:
+        if outcome not in VERDICT_GUIDE:
+            problems.append("评议约束缺少结论类型：" + outcome)
+    if LIMITS["speech_min"] >= LIMITS["speech_max"]:
+        problems.append("发言字数上下限颠倒")
+    return problems
+
+
+def baseline(rounds=1, source_roles=("witness", "expert")):
+    """按实际会出现的「角色×动作」组合，记录系统提示词散列。"""
+    seen = {}
+    for step in schedule(rounds, source_roles):
+        key = step["role"] + ":" + step["action"]
+        seen.setdefault(key, system_prompt(step["role"], step["action"],
+                                           verdict=step["action"] == "review"))
+    return {key: hashlib.sha256(text.encode("utf-8")).hexdigest()[:16] for key, text in sorted(seen.items())}
+
+
+def write_baseline(path=BASELINE_PATH):
+    path.write_text(json.dumps(baseline(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--baseline" in argv:
+        path = write_baseline()
+        print("已写入基线：" + str(path))
+        return 0
+    problems = validate()
+    if problems:
+        print("\n".join(problems))
+        return 1
+    print("配置校验通过，共 " + str(len(schedule(2, ("witness", "expert")))) + " 个回合（2 轮示例）。")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
