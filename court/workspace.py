@@ -1,0 +1,295 @@
+"""Private cases and versioned evidence."""
+import os
+import json
+import secrets
+from pathlib import Path, PurePosixPath
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse
+from psycopg.types.json import Jsonb
+from pydantic import Field, ValidationError
+
+from .accounts import current_user, digest
+from .schemas import Docket, Evidence, Input, Locator, Side
+from .storage import attachments, database, documents
+
+router = APIRouter(prefix="/api/cases")
+
+MEDIA_TYPES = {
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+    ".webp": "image/webp", ".bmp": "image/bmp", ".pdf": "application/pdf",
+    ".csv": "text/csv", ".txt": "text/plain", ".mp3": "audio/mpeg",
+    ".wav": "audio/wav", ".m4a": "audio/mp4", ".mp4": "video/mp4",
+    ".webm": "video/webm",
+}
+MAX_UPLOAD = 20 * 1024 * 1024
+PRACTICE_CASES = {
+    item["key"]: item for item in json.loads(
+        (Path(__file__).resolve().parents[1] / "data/practice_cases.json").read_text(encoding="utf-8")
+    )
+}
+
+
+class CaseInput(Input):
+    seat: Side
+    docket: Docket
+
+
+class LocatorList(Input):
+    locators: list[Locator] = Field(default_factory=list, max_length=20)
+
+
+def require_case(db, case_id, user_id, lock=False):
+    sql = "SELECT * FROM court_cases WHERE id=%s AND owner_id=%s"
+    row = db.execute(sql + (" FOR UPDATE" if lock else ""), (case_id, user_id)).fetchone()
+    if row is None:
+        raise HTTPException(404, "未找到该案件。")
+    return row
+
+
+def require_material(db, case_id, material_id):
+    row = db.execute("SELECT * FROM court_materials WHERE id=%s AND case_id=%s",
+                     (material_id, case_id)).fetchone()
+    if row is None:
+        raise HTTPException(404, "未找到该材料。")
+    return row
+
+
+def validate_docket(data):
+    try:
+        return Docket.model_validate(data)
+    except ValidationError:
+        raise HTTPException(422, "请检查案卷中证据编号、争点和材料数量。") from None
+
+
+@router.get("")
+def list_cases(user=Depends(current_user)):
+    with database() as db:
+        return db.execute("""
+            SELECT c.id,c.seat,c.practice_key,c.docket->>'title' AS title,
+                   c.docket->>'kind' AS kind,c.updated_at,
+                   (SELECT count(*) FROM court_runs r WHERE r.case_id=c.id) AS runs
+            FROM court_cases c WHERE c.owner_id=%s ORDER BY c.updated_at DESC
+        """, (user["id"],)).fetchall()
+
+
+@router.get("/practice")
+def practice_library(user=Depends(current_user)):
+    return [{key: item[key] for key in ("key", "label", "question", "summary", "seat")}
+            for item in PRACTICE_CASES.values()]
+
+
+@router.post("/practice/{practice_key}", status_code=201)
+def create_practice(practice_key: str, user=Depends(current_user)):
+    item = PRACTICE_CASES.get(practice_key)
+    if not item:
+        raise HTTPException(404, "未找到该体验案例。")
+    with database() as db:
+        db.execute("SELECT id FROM court_users WHERE id=%s FOR UPDATE", (user["id"],))
+        row = db.execute("""
+            SELECT id FROM court_cases WHERE owner_id=%s AND practice_key=%s ORDER BY updated_at DESC LIMIT 1
+        """, (user["id"], practice_key)).fetchone()
+        if row:
+            return row
+        case_id = uuid4().hex
+        docket = validate_docket(item["docket"]).model_dump(mode="json")
+        db.execute("""
+            INSERT INTO court_cases (id,owner_id,seat,docket,practice_key) VALUES (%s,%s,%s,%s,%s)
+        """, (case_id, user["id"], item["seat"], Jsonb(docket), practice_key))
+    return {"id": case_id}
+
+
+@router.post("", status_code=201)
+def create_case(data: CaseInput, user=Depends(current_user)):
+    case_id = uuid4().hex
+    docket = data.docket.model_copy(update={"use_model": False}).model_dump(mode="json")
+    with database() as db:
+        db.execute("INSERT INTO court_cases (id,owner_id,seat,docket) VALUES (%s,%s,%s,%s)",
+                   (case_id, user["id"], data.seat, Jsonb(docket)))
+    return {"id": case_id, "seat": data.seat, "docket": docket}
+
+
+@router.get("/{case_id}")
+def get_case(case_id: str, user=Depends(current_user)):
+    with database() as db:
+        row = require_case(db, case_id, user["id"])
+        materials = db.execute("""
+            SELECT id,filename,media_type,version,evidence_code FROM court_materials
+            WHERE case_id=%s ORDER BY filename,id
+        """, (case_id,)).fetchall()
+        runs = db.execute("""
+            SELECT r.id,r.parent_id,r.fork_revision,r.change,r.current_revision,r.model_id,r.created_at,
+                   (c.snapshot->>'result' IS NOT NULL) AS completed
+            FROM court_runs r JOIN court_checkpoints c ON c.run_id=r.id AND c.revision=r.current_revision
+            WHERE r.case_id=%s ORDER BY r.created_at DESC
+        """, (case_id,)).fetchall()
+    item = PRACTICE_CASES.get(row["practice_key"])
+    return {"id": case_id, "seat": row["seat"], "docket": row["docket"], "materials": materials, "runs": runs,
+            "practice": {"key": row["practice_key"], "supplement": {"id": item["supplement"]["id"]}}
+            if item else None}
+
+
+@router.post("/{case_id}/practice-supplement")
+def unlock_practice_supplement(case_id: str, user=Depends(current_user)):
+    with database() as db:
+        row = require_case(db, case_id, user["id"], lock=True)
+        item = PRACTICE_CASES.get(row["practice_key"])
+        if not item:
+            raise HTTPException(404, "这个案件没有练习补充材料。")
+        done = db.execute("""
+            SELECT 1 FROM court_runs r JOIN court_checkpoints c
+            ON c.run_id=r.id AND c.revision=r.current_revision
+            WHERE r.case_id=%s AND r.parent_id IS NULL AND c.snapshot->>'result' IS NOT NULL LIMIT 1
+        """, (case_id,)).fetchone()
+        if not done:
+            raise HTTPException(409, "请先完成一场原庭审，再解锁补充材料。")
+        evidence = item["supplement"]
+        docket = row["docket"]
+        if not any(entry["id"] == evidence["id"] for entry in docket["evidence"]):
+            docket["evidence"].append(evidence)
+            normalized = validate_docket(docket).model_dump(mode="json")
+            db.execute("UPDATE court_cases SET docket=%s,updated_at=now() WHERE id=%s",
+                       (Jsonb(normalized), case_id))
+    return {"id": evidence["id"], "name": evidence["name"]}
+
+
+@router.put("/{case_id}")
+def update_case(case_id: str, data: CaseInput, user=Depends(current_user)):
+    with database() as db:
+        row = require_case(db, case_id, user["id"], lock=True)
+        docket = data.docket.model_copy(update={
+            "evidence": validate_docket(row["docket"]).evidence, "use_model": False,
+        })
+        docket = validate_docket(docket.model_dump(mode="json")).model_dump(mode="json")
+        db.execute("UPDATE court_cases SET seat=%s,docket=%s,updated_at=now() WHERE id=%s",
+                   (data.seat, Jsonb(docket), case_id))
+    return {"id": case_id, "seat": data.seat, "docket": docket}
+
+
+@router.delete("/{case_id}")
+def remove_case(case_id: str, user=Depends(current_user)):
+    with database() as db:
+        require_case(db, case_id, user["id"], lock=True)
+        files = db.execute("SELECT id FROM court_materials WHERE case_id=%s", (case_id,)).fetchall()
+        # Retain the case for a retry if document deletion or file removal fails.
+        if os.getenv("COURT_MONGO_URL"):
+            documents().material_versions.delete_many({"case_id": case_id})
+            documents().tool_results.delete_many({"case_id": case_id})
+        for file in files:
+            (attachments() / file["id"]).unlink(missing_ok=True)
+        db.execute("DELETE FROM court_cases WHERE id=%s", (case_id,))
+    return {"ok": True}
+
+
+@router.get("/{case_id}/export")
+def export_case(case_id: str, user=Depends(current_user)):
+    case = get_case(case_id, user)
+    with database() as db:
+        revisions = db.execute("""
+            SELECT c.run_id,c.revision,c.snapshot FROM court_checkpoints c
+            JOIN court_runs r ON r.id=c.run_id WHERE r.case_id=%s ORDER BY c.run_id,c.revision
+        """, (case_id,)).fetchall()
+    return {"case": case, "checkpoints": revisions}
+
+
+@router.post("/{case_id}/mcp-token")
+def mcp_token(case_id: str, user=Depends(current_user)):
+    token = secrets.token_urlsafe(32)
+    with database() as db:
+        require_case(db, case_id, user["id"], lock=True)
+        db.execute("DELETE FROM court_mcp_tokens WHERE case_id=%s", (case_id,))
+        db.execute("INSERT INTO court_mcp_tokens VALUES (%s,%s,now()+interval '1 hour')",
+                   (digest(token), case_id))
+    return {"token": token, "expires_in": 3600}
+
+
+@router.post("/{case_id}/materials", status_code=201)
+async def upload_material(case_id: str, request: Request, user=Depends(current_user)):
+    name = request.query_params.get("name", "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    extension = PurePosixPath(name).suffix.lower()
+    if not name or len(name) > 180 or any(ord(c) < 32 for c in name) or extension not in MEDIA_TYPES:
+        raise HTTPException(422, "请选择支持的图片、文档、流水或音视频。")
+    with database() as db:
+        require_case(db, case_id, user["id"])
+    material_id = uuid4().hex
+    target = attachments() / material_id
+    size = 0
+    try:
+        with target.open("xb") as file:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_UPLOAD:
+                    raise HTTPException(413, "单个附件不得超过 20 MB。")
+                file.write(chunk)
+        if not size:
+            raise HTTPException(422, "附件内容为空。")
+        with database() as db:
+            require_case(db, case_id, user["id"], lock=True)
+            db.execute("INSERT INTO court_materials (id,case_id,filename,media_type) VALUES (%s,%s,%s,%s)",
+                       (material_id, case_id, name, MEDIA_TYPES[extension]))
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    return {"id": material_id, "filename": name, "version": 0}
+
+
+@router.get("/{case_id}/materials/{material_id}/file")
+def material_file(case_id: str, material_id: str, user=Depends(current_user)):
+    with database() as db:
+        require_case(db, case_id, user["id"])
+        row = require_material(db, case_id, material_id)
+    path = attachments() / row["id"]
+    if not path.is_file():
+        raise HTTPException(404, "附件文件已不可用。")
+    return FileResponse(path, media_type=row["media_type"], filename=row["filename"])
+
+
+@router.post("/{case_id}/materials/{material_id}/confirm")
+def confirm_material(case_id: str, material_id: str, evidence: Evidence, user=Depends(current_user)):
+    with database() as db:
+        case = require_case(db, case_id, user["id"], lock=True)
+        row = require_material(db, case_id, material_id)
+        if row["evidence_code"] and row["evidence_code"] != evidence.id:
+            raise HTTPException(409, "已登记材料的证据编号不能变更。")
+        other = db.execute("""
+            SELECT id FROM court_materials WHERE case_id=%s AND evidence_code=%s AND id<>%s
+        """, (case_id, evidence.id, material_id)).fetchone()
+        existing = any(entry["id"] == evidence.id for entry in case["docket"]["evidence"])
+        if other or (existing and not row["evidence_code"]):
+            raise HTTPException(409, "证据编号已被使用。")
+        docket = case["docket"]
+        entry = evidence.model_copy(update={"source": row["filename"]}).model_dump(mode="json")
+        docket["evidence"] = [item for item in docket["evidence"] if item["id"] != evidence.id] + [entry]
+        validate_docket(docket)
+        version = row["version"] + 1
+        doc_id = f"{material_id}:{version}"
+        # A document is visible to the workspace only after its SQL version is committed.
+        documents().material_versions.replace_one({"_id": doc_id}, {
+            "_id": doc_id, "case_id": case_id, "material_id": material_id, "version": version,
+            "evidence": entry,
+        }, upsert=True)
+        db.execute("UPDATE court_materials SET version=%s,evidence_code=%s WHERE id=%s",
+                   (version, evidence.id, material_id))
+        db.execute("UPDATE court_cases SET docket=%s,updated_at=now() WHERE id=%s", (Jsonb(docket), case_id))
+    return {"version": version, "evidence": entry}
+
+
+@router.put("/{case_id}/evidence/{evidence_id}/locators")
+def update_locators(case_id: str, evidence_id: str, data: LocatorList, user=Depends(current_user)):
+    """单独维护材料定位，避免每次补页码都要重走一次确认。"""
+    with database() as db:
+        case = require_case(db, case_id, user["id"], lock=True)
+        docket = case["docket"]
+        updated = None
+        for item in docket["evidence"]:
+            if item["id"] == evidence_id:
+                item["locators"] = [entry.model_dump(mode="json") for entry in data.locators]
+                updated = item
+                break
+        if updated is None:
+            raise HTTPException(404, "未找到该证据。")
+        validate_docket(docket)
+        db.execute("UPDATE court_cases SET docket=%s,updated_at=now() WHERE id=%s",
+                   (Jsonb(docket), case_id))
+    return {"evidence": updated}

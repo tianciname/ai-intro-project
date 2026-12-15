@@ -1,0 +1,57 @@
+[
+  {
+    "key": "loan-transfer",
+    "label": "民间借贷",
+    "question": "有转账，就一定是借款吗？",
+    "summary": "双方都承认收到了一笔钱，但对款项用途有不同说法。",
+    "seat": "p",
+    "docket": {
+      "title": "一笔转账的用途",
+      "kind": "loan",
+      "plaintiff": "3 月 6 日，我向被告转了 6000 元。被告此前说要临时周转，并口头承诺月底还款。我要求归还本金。",
+      "defendant": "我确实收到 6000 元，但这笔钱是原告此前购买二手相机应付的价款，我没有借钱。",
+      "evidence": [
+        {"id": "E01", "name": "银行转账明细", "side": "p", "text": "3 月 6 日 15:12，原告向被告转账 6000 元，附言为空。", "topics": ["delivery"], "status": "checked"},
+        {"id": "E02", "name": "二手相机聊天片段", "side": "d", "text": "3 月 1 日，被告问原告是否还要买相机，原告答“再想一想”。该片段未显示最终价格或交付记录。", "topics": ["agreement"], "direction": "against", "status": "checked"}
+      ]
+    },
+    "supplement": {"id": "E03", "name": "转账当日的完整对话", "side": "p", "text": "3 月 6 日 14:40，被告发来消息“能借我 6000 周转吗？月底还你。”原告回复“可以，下午转。”15:19 被告回复“借的 6000 收到了”。", "topics": ["agreement", "term"], "status": "checked"}
+  },
+  {
+    "key": "contract-delivery",
+    "label": "合同履行",
+    "question": "逾期交货，谁应该解释原因？",
+    "summary": "买方称商家没有按期送货，商家称买方曾要求改期。",
+    "seat": "d",
+    "docket": {
+      "title": "改期送货的争议",
+      "kind": "general",
+      "plaintiff": "我订购展示柜并先付了 2000 元。合同写明 5 月 10 日送货，当天没有收到，后来我另外租了展示柜。我请求退回预付价款并补偿实际租金。",
+      "defendant": "买方说店里还没装修好，要求把送货改到 5 月 18 日。5 月 18 日车辆到达后，买方拒绝收货。",
+      "evidence": [
+        {"id": "E01", "name": "订货单与付款记录", "side": "p", "text": "展示柜一台，总价 4200 元；预付 2000 元；原定 5 月 10 日送货。", "topics": ["basis", "breach"], "status": "checked"},
+        {"id": "E02", "name": "租用展示柜收据", "side": "p", "text": "5 月 12 日向其他商家支付展示柜租金 280 元，收据未载明使用场地。", "topics": ["loss"], "status": "checked"},
+        {"id": "E03", "name": "司机陈述", "side": "d", "text": "我是当日送货司机。5 月 18 日上午我把车开到店铺门外，联系买方后对方说不用卸货。此前双方怎么约定我没有听到。", "topics": ["breach", "excuse"], "direction": "against", "status": "checked", "category": "witness", "locators": [{"start_ms": 2000, "end_ms": 9000, "label": "到店与联系买方"}]}
+      ]
+    },
+    "supplement": {"id": "E04", "name": "买方发出的改期短信", "side": "d", "text": "5 月 8 日，买方发短信“店里装修还没完，10 日别送，改 18 日上午吧。”商家当天回复确认新日期。", "topics": ["breach", "excuse"], "direction": "against", "status": "checked"}
+  },
+  {
+    "key": "artwork-authority",
+    "label": "著作权争议",
+    "question": "作品相似，能证明未经许可使用吗？",
+    "summary": "插画作者发现商品页使用相似画面，商家主张曾取得授权。",
+    "seat": "p",
+    "docket": {
+      "title": "旧街插画的使用边界",
+      "kind": "copyright",
+      "plaintiff": "我创作了《雨后旧街》插画，只曾同意被告把画用作活动预告。后来我发现被告把图印在帆布包上并在线销售，要求停止超出授权范围的使用。",
+      "defendant": "我们确实在商品页展示了这张画。以往合作时原告同意我们宣传使用，我们当时理解授权也涵盖同场活动的周边。",
+      "evidence": [
+        {"id": "E01", "name": "画稿与图层记录", "side": "p", "text": "画稿包含不同日期的草图与成稿文件、原告署名、构图和配色修改；保留分层源文件。", "topics": ["creation"], "status": "checked"},
+        {"id": "E02", "name": "帆布包商品页面摘录", "side": "p", "text": "商品页展示印有《雨后旧街》画面的帆布包，标价 49 元；页面显示上架时间，未显示实际销量。", "topics": ["publication", "damages"], "status": "checked"}
+      ]
+    },
+    "supplement": {"id": "E03", "name": "双方确认的使用许可邮件", "side": "p", "text": "授权邮件约定，《雨后旧街》仅用于该活动线上预告，印制商品及用于商品详情页须另行书面同意。被告回复“收到，按此范围使用”。", "topics": ["license"], "direction": "against", "status": "checked"}
+  }
+]
