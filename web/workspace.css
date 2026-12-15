@@ -303,6 +303,18 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .statement.plaintiff strong { color: #a64f2b; }
 .statement.defendant strong { color: #176b59; }
 .statement-basis { background: #f1f3f9; color: var(--muted); }
+/* 自己的席位靠右，和对方、法官分开，读起来像对话。 */
+.statement.mine { grid-template-columns: minmax(0, 1fr) 2.25rem; }
+.statement.mine .role-icon { order: 2; }
+.statement.mine .statement-content {
+  order: 1; justify-self: end; max-width: min(48rem, 88%);
+  padding: .55rem .8rem; border-radius: .95rem .25rem .95rem .95rem; background: #edf1ff;
+}
+.statement.mine .meta { justify-content: flex-end; }
+.statement.mine .sequence { margin-inline-start: .7rem; }
+.statement.mine .inline-refs { justify-content: flex-end; }
+.statement.mine .statement-basis { background: #e2e8fb; }
+.statement.mine + .statement.mine { border-top: 0; }
 .basis-item { border-top: 1px solid #dce2ef; padding: .45rem 0; }
 .basis-item p { margin-top: .2rem; }
 .basis-item button { min-height: 32px; }

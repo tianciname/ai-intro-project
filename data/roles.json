@@ -58,7 +58,7 @@
     "debate": {
       "phase_template": "第 {round} 轮辩论",
       "action": "debate",
-      "instruction": "第 {round} 轮。结合上一位发言作实质回应，选择有价值的争点举证、质疑或让步，并提出一个具体问题。",
+      "instruction": "第 {round} 轮。只回应对方上一轮新提出的论点，不得重复本方已经说过的理由；提出一项新的证据解释、明确的让步或一个具体问题。若没有新论点，就把范围缩小到一项仍待核实的材料。",
       "order": [["p_lawyer", "d_lawyer"], ["d_lawyer", "p_lawyer"]]
     },
     "ask": {

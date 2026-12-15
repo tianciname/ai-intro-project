@@ -668,7 +668,7 @@ function renderRun(run) {
       text(reason.reason)) : null,
     !event.procedural && !sources.length && !event.laws.length ? text("本次发言未引用具体材料或条文。", "muted") : null);
     const role = state.config.roles[event.role];
-    timeline.append(el("article", {class: "statement " + roleCode(event.role), id: "turn-" + event.seq},
+    timeline.append(el("article", {class: "statement " + roleCode(event.role) + (event.role === run.seat ? " mine" : ""), id: "turn-" + event.seq},
       el("span", {class: "role-icon", "aria-hidden": "true"}, role.slice(0, 1)),
       el("div", {class: "statement-content"}, el("header", {class: "meta"},
         el("strong", {}, role), tag(origin, event.origin === "model" || event.procedural ? "model" : ""),
