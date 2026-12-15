@@ -3,6 +3,7 @@ from .prompts import PERSONAS
 from .provider import ProviderError, chat
 
 UNRESOLVED = {"conflict": 0, "pending": 1, "missing": 2}
+MIN_ROUNDS = 2
 
 
 def completed_debates(events):
@@ -30,12 +31,15 @@ def suggestion(provider, unresolved, recent, require_model=False):
             raise ProviderError("法官主持需要模型，请检查配置后重试。")
         return None
     context = {
+        "已完成辩论轮次": len(completed_debates(recent)),
         "待核争点": [{"编号": item["key"], "名称": item["title"], "缺口": item["next"]} for item in unresolved],
         "公开发言": [{key: event[key] for key in ("role", "content", "topic", "refs", "laws")} for event in recent],
     }
     prompt = PERSONAS["judge"] + (
         "本轮由你主持庭审，决定是否请双方继续辩论。轮数不限，由你根据争点是否已经查清决定，"
         "不要为了凑轮次继续。请只判断程序安排，不给出实体结论。"
+        "第一轮只算一次交锋；只要还有待核争点，且双方尚未逐项回应对方本轮提出的证据和论点，"
+        "应再给一轮回应机会，不能仅因仍有疑点就结束。连续两轮没有新论点、新证据或新法条时，才应评议。"
         "如果再多一轮能澄清卷内仍有分歧的事实，返回 JSON "
         '{"action":"continue","focus":"争点编号"}；如果还需要新材料才能推进，'
         '或辩论已充分，返回 {"action":"review","focus":null}。'
@@ -67,6 +71,11 @@ def decide(events, findings, max_rounds=None, provider=None, require_model=False
         return {**record, "reason": f"已完成 {count} 轮辩论，达到本次模拟设置的上限。仍有疑点的会在参考意见中保留。"}
     if not unresolved:
         return {**record, "reason": "现有材料中没有需继续辩论的待核争点，进入评议。"}
+    if max_rounds is None and count < MIN_ROUNDS:
+        coverage = {event["topic"] for turns in rounds for event in turns}
+        focus = next((item for item in unresolved if item["key"] not in coverage), unresolved[0])
+        return {**record, "action": "continue", "source": "rules", "focus": focus["key"],
+                "reason": f"双方刚完成第 {count} 轮辩论，尚未就「{focus['title']}」逐项回应对方本轮提出的证据和论点；再进行一轮后再决定是否评议。"}
     no_new = 0
     prior = []
     for turns in rounds:

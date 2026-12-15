@@ -51,10 +51,20 @@ class AdaptiveHearingTest(unittest.TestCase):
         self.assertEqual(room.index + 1, len([event for event in room.events
                                               if event["role"] != "clerk" and not event.get("procedural")]))
 
+    def test_first_round_gets_a_second_round_before_review(self):
+        room = Room(DOCKET, "court", schedule(1), adaptive=True)
+        with patch("court.moderation.chat", return_value={"action": "review", "focus": None}):
+            while not room.debate_decisions:
+                room.advance(Move(revision=room.index), moderator=object())
+        record = room.events[-1]
+        self.assertEqual((record["role"], record["origin"], record["direction"]),
+                         ("judge", "local", "continue"))
+        self.assertIn("第 2 轮辩论", [entry["phase"] for entry in room.plan])
+
     def test_judge_reopens_next_debate_on_a_valid_focus(self):
         room = Room(DOCKET, "court", schedule(4), adaptive=True, max_rounds=4)
         with patch("court.moderation.chat", return_value={"action": "continue", "focus": "agreement"}):
-            while not room.debate_decisions:
+            while not any(item["source"] == "agent" for item in room.debate_decisions):
                 room.advance(Move(revision=room.index), moderator=object())
         record = room.events[-1]
         self.assertEqual((record["role"], record["origin"], record["topic"], record["direction"]),
@@ -65,7 +75,7 @@ class AdaptiveHearingTest(unittest.TestCase):
     def test_unlimited_mode_opens_another_round_on_judge_request(self):
         room = Room(DOCKET, "court", schedule(1), adaptive=True)
         with patch("court.moderation.chat", return_value={"action": "continue", "focus": "agreement"}):
-            while not room.debate_decisions:
+            while not any(item["source"] == "agent" for item in room.debate_decisions):
                 room.advance(Move(revision=room.index), moderator=object())
         phases = [entry["phase"] for entry in room.plan]
         self.assertIn("第 2 轮辩论", phases)
