@@ -114,7 +114,7 @@ def validate_verdict(raw, valid_refs, valid_laws):
             if not isinstance(values, list) or any(not isinstance(item, str) or item not in allowed for item in values):
                 raise ProviderError("模拟判决引用了不存在的材料或条文，请重试。")
             cites[field] = list(dict.fromkeys(values))
-        result.append({"claim": claim.strip(), "outcome": outcome, "reason": reason.strip(), **cites})
+        result.append({"claim": claim.strip(), "outcome": outcome, "reason": plain_outcomes(reason.strip()), **cites})
     return result
 
 
@@ -215,6 +215,22 @@ def topic_key(value, topics):
     return matches[0] if len(matches) == 1 else None
 
 
+OUTCOME_CN = {
+    "supported": "支持",
+    "partially_supported": "部分支持",
+    "not_supported": "不支持",
+    "undetermined": "暂无法判断",
+}
+
+
+def plain_outcomes(text):
+    """判决代码只用于结构化字段，正文里统一显示中文，避免出现 undetermined。"""
+    if not isinstance(text, str):
+        return text
+    return re.sub(r"(?<![A-Za-z_])(partially_supported|not_supported|supported|undetermined)(?![A-Za-z_])",
+                  lambda match: OUTCOME_CN[match.group(1)], text)
+
+
 def split_points(text, limit=5):
     """模型没给 points 时，按句号、分号拆成可读的短句。"""
     chunks = [item.strip() for item in re.split(r"(?<=[。；！？])", text or "") if item.strip()]
@@ -247,6 +263,7 @@ def generate(provider, step, case, history, report, *, require_verdict=False, ra
         raise ProviderError("模型缺少有效的发言正文。")
     # 模型偶尔把回应序号写进正文开头，序号已单列，正文里去掉。
     content = re.sub(r"^\s*#\s*\d+\s*[，,。:：]?\s*", "", content)
+    content = plain_outcomes(content)
     if re.search(r"第\s*[一二三四五六七八九十百千万零〇两0-9]+\s*条(?!发言)|<think>|https?://", content, re.I):
         raise ProviderError("模型未遵守引文格式，已阻止该发言。请重试。")
     valid_refs = {item["编号"] for item in ctx["材料"]}
@@ -258,7 +275,7 @@ def generate(provider, step, case, history, report, *, require_verdict=False, ra
     if reply is not None and (type(reply) is not int or not 1 <= reply <= len(history)):
         raise ProviderError("模型回应了不存在的发言，已拦截。")
     event = dict(content=content.strip(), topic=topic, reply=reply,
-                 points=clean_points(raw.get("points"), content))
+                 points=[plain_outcomes(item) for item in clean_points(raw.get("points"), content)])
     basis = raw.get("basis", "")
     if isinstance(basis, str) and basis.strip() and len(basis) <= 600:
         event["analysis_summary"] = basis.strip()

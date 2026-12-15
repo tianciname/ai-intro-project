@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 from court.live import (Move, Room, Start, schedule, advance, close, start, local_turn, split_points,
                         test_provider as check_provider)
+from court.provider import plain_outcomes
 from court.provider import Provider, ProviderError, context_for, endpoint, generate
 from court.schemas import Docket, Evidence
 from court.server import EXAMPLES, PUBLIC, ROOT, configuration
@@ -69,6 +70,9 @@ class Interactive(unittest.TestCase):
     def test_supplement_answers_pending_request(self):
         self.assertEqual(split_points("1. 我收到80万元\n2. 但这不是借款。"),
                          ["我收到80万元", "但这不是借款。"])
+        self.assertEqual(plain_outcomes("返还本金：undetermined。"),
+                         "返还本金：暂无法判断。")
+        self.assertEqual(plain_outcomes("结果为undetermined"), "结果为暂无法判断")
         case = EXAMPLES[0]
         step = next(item for item in schedule(1) if item["action"] == "supplement")
         history = [{"role": "d", "content": "我申请补充提交80万元的会计凭证，庭后提供。",

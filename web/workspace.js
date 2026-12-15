@@ -611,9 +611,9 @@ function lawVersionRow(versions) {
 }
 function verdictItems(entries, run = null) {
   return el("ul", {class: "verdict-list"}, ...entries.map(entry => el("li", {},
-    el("div", {class: "row"}, el("h3", {}, entry.claim),
+    el("div", {class: "row"}, el("h3", {}, outcomeText(entry.claim)),
       tag(verdictNames[entry.outcome] || "待核对", "verdict-" + entry.outcome)),
-    text(entry.reason, "speech"),
+    text(outcomeText(entry.reason), "speech"),
     entry.refs.length || entry.laws.length ? el("div", {class: "inline-refs"},
       ...entry.refs.map(id => run ? button(id, () => focusProof(id, run), "reference-chip") : tag(id)),
       ...entry.laws.map(id => tag(state.config.laws[id]?.title || id))) : null)));
@@ -625,11 +625,14 @@ function renderRun(run) {
   state.run = run;
   const automation = state.automation?.id === run.id ? state.automation : null;
   const roleCode = role => role.startsWith("p") ? "plaintiff" : role.startsWith("d") ? "defendant" : role;
-  const speechBody = event => {
+  const outcomeText = value => String(value || "").replace(
+    /(?<![A-Za-z_])(partially_supported|not_supported|supported|undetermined)(?![A-Za-z_])/g,
+    code => verdictNames[code] || code);
+const speechBody = event => {
     const points = Array.isArray(event.points) ? event.points.filter(Boolean) : [];
-    const body = String(event.content || "").replace(/^\s*#\s*\d+\s*[，,。:：]?\s*/, "").trim();
+    const body = outcomeText(String(event.content || "").replace(/^\s*#\s*\d+\s*[，,。:：]?\s*/, "").trim());
     if (points.length) {
-      const list = el("ol", {class: "speech-points"}, ...points.map(point => el("li", {}, point)));
+      const list = el("ol", {class: "speech-points"}, ...points.map(point => el("li", {}, outcomeText(point))));
       const recap = points.join("").replace(/\s+/g, "");
       if (body && body.replace(/\s+/g, "") !== recap) {
         return el("div", {}, list, el("details", {class: "speech-full"},
@@ -725,7 +728,7 @@ function renderRun(run) {
       showNotice("模拟判决已生成。");
     }, "primary") : null,
     el("details", {class: "verdict-opinion", open: issued?.length ? null : ""},
-      el("summary", {}, "法官评议全文"), text(run.result.verdict_statement || run.result.opinion, "speech")),
+      el("summary", {}, "法官评议全文"), text(outcomeText(run.result.verdict_statement || run.result.opinion), "speech")),
     run.parent_id ? button("对比原庭审", async () => showComparison(await api(runUrl() + "/compare")), "primary") : null,
     canPractice ? button("补交材料再推演", async () => {
       await post(caseUrl() + "/practice-supplement");

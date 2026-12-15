@@ -12,7 +12,7 @@ from pydantic import Field, ValidationError
 from . import prompts
 from .hearing import simulate, ROLES
 from .law import TOPICS
-from .provider import Provider, ProviderError, chat, generate
+from .provider import Provider, ProviderError, chat, generate, OUTCOME_CN
 from .moderation import completed_debates, decide
 from .rag import EvidenceRetriever, retrieve_for_turn
 from .schemas import Docket, Input, Evidence
@@ -365,7 +365,7 @@ class Room:
             review = self.events[-1]
             verdict = review.get("verdict")
             if verdict:
-                points = [f"{item['claim']}：{item['outcome']}。" for item in verdict[:4]]
+                points = [f"{item['claim']}：{OUTCOME_CN.get(item['outcome'], '暂无法判断')}。" for item in verdict[:4]]
                 points.append("如不服本判决，可在判决书送达之日起十五日内向本院递交上诉状，并按对方当事人人数提出副本。")
             else:
                 points = [f"本庭宣判：{r['headline']}。",
