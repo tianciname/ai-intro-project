@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import subprocess
+from typing import Literal
 
 from pydantic import Field
 from dotenv import load_dotenv
@@ -13,8 +14,9 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import model, ocr
 from .hearing import PHASES, ROLES, simulate
-from .law import catalog
-from .schemas import Docket
+from .law import LAWS, catalog
+from .rag import get_case_retriever, get_law_retriever
+from .schemas import Docket, Input
 from .live import router
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,7 +71,9 @@ def home():
 
 @app.get("/api/config")
 def configuration():
+    law_ret = get_law_retriever()
     return {**catalog(), "manifest":load_data("manifest.json"), "roles": ROLES, "phases": PHASES, "examples": EXAMPLES, "model": model.config(),
+            "rag": {"enabled": True, "mode": law_ret.index.mode, "law_count": len(LAWS)},
             "ocr": ocr.available(), "public": [
                 {k:v for k,v in c.items() if k != "target"} | {"title": c["docket"]["title"],
                      "docket": Docket.model_validate(c["docket"]).model_copy(update={"use_model": False}).model_dump()}
@@ -79,6 +83,29 @@ def configuration():
 class Draft(Docket):
     plaintiff: str = Field(default="", max_length=8000)
     defendant: str = Field(default="", max_length=8000)
+
+
+class RagQuery(Input):
+    query: str = Field(min_length=1, max_length=600)
+    kind: Literal["loan", "general", "copyright"] = "general"
+    top_k: int = Field(default=5, ge=1, le=12)
+    exclude_case_id: str = Field(default="", max_length=40)
+
+
+@app.post("/api/rag/search")
+def rag_search(req: RagQuery):
+    law_ret = get_law_retriever()
+    case_ret = get_case_retriever()
+    laws = [
+        {"code": h.doc_id, "title": h.meta["title"], "number": h.meta["number"],
+         "summary": h.meta["summary"], "score": h.score}
+        for h in law_ret.search(req.query, kind=req.kind, top_k=req.top_k)
+    ]
+    cases = [
+        {"id": h.doc_id, "title": h.meta["title"], "rule": h.meta["rule"], "score": h.score}
+        for h in case_ret.search(req.query, kind=req.kind, exclude_case_id=req.exclude_case_id, top_k=3)
+    ]
+    return {"mode": law_ret.index.mode, "laws": laws, "cases": cases}
 
 
 @app.post("/api/validate")

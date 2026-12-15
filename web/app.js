@@ -57,7 +57,19 @@ function refChips(refs=[]){
   return [...new Set(refs)].map(r=>btn("ref",h(({P:"原告陈述",D:"被告陈述"})[r]||r),"","chip",r)).join("");
 }
 function lawChips(keys=[]){
-  return keys.map(k=>btn("law",C.laws[k].title+" 第"+C.laws[k].number+"条","","chip law",k)).join("");
+  return keys.filter(k=>C.laws[k]).map(k=>btn("law",C.laws[k].title+" 第"+C.laws[k].number+"条","","chip law",k)).join("");
+}
+function ragTraceHTML(ret){
+  if(!ret)return "";
+  const laws=(ret.laws||[]).map(x=>x.code+" "+x.title).join("、");
+  const chunks=(ret.chunks||[]).map(x=>x.chunk_id+"("+x.name+")").join("、");
+  const cases=(ret.cases||[]).map(x=>x.title).join("、");
+  const parts=[];
+  if(laws)parts.push("法条："+laws);
+  if(chunks)parts.push("长证切片："+chunks);
+  if(cases)parts.push("参考类案："+cases);
+  if(!parts.length)return "";
+  return `<details class="ragTrace"><summary>RAG 检索依据（${h(ret.mode||"bm25")}）</summary><small>${h(parts.join(" ｜ "))}</small></details>`;
 }
 
 function renderInside(){
@@ -86,7 +98,7 @@ function renderEvents(){
       <div><div class="eTop"><strong>${C.roles[e.role]}</strong>${e.topic?`<small>${C.topics[e.topic].title}</small>`:""}${e.reply?btn("jump","回应 #"+e.reply,"","reply",e.reply):""}${originLabel(e)}
       <small class="seq">#${String(e.seq).padStart(2,"0")}</small></div>
       ${e.context?`<small>背景 · ${h(e.context)}</small>`:""}<p>${h(e.content)}</p>
-      ${e.refs.length||e.laws.length?`<div class="chips">${refChips(e.refs)}${lawChips(e.laws)}</div>`:""}</div></article>`;
+      ${e.refs.length||e.laws.length?`<div class="chips">${refChips(e.refs)}${lawChips(e.laws)}</div>`:""}${ragTraceHTML(e.retrieved)}</div></article>`;
   }).join("");
   if(running || active())log.scrollTop=log.scrollHeight;
 }
