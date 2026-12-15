@@ -1,5 +1,6 @@
-"""六个角色通过书记员事件簿交流。事实材料、质证策略和意见分层。"""
+"""六个角色通过书记员事件簿交流。事实材料、质证策略、多维证据力评估与意见分层。"""
 from dataclasses import dataclass, field
+import re
 
 from .law import LAWS
 from .model import Strategist
@@ -23,6 +24,133 @@ def label(items):
 
 def other(side):
     return "d" if side == "p" else "p"
+
+
+def _independent_groups(items):
+    """按 source_group 对同源材料去重，未填写 source_group 时按证据 ID 独立计数。"""
+    groups = {}
+    for e in items:
+        key = e.source_group.strip() or e.id
+        groups.setdefault(key, []).append(e)
+    return groups
+
+
+def score_issue(issue: Issue, state: str) -> dict:
+    """分争点四维证据力评估（同源去重 + 短板约束，仅作辅助参考，不替代要件审查）。"""
+    pro_groups = _independent_groups(issue.pro)
+    con_groups = _independent_groups(issue.con)
+    ind_pro = len(pro_groups)
+    ind_con = len(con_groups)
+
+    dedup_note = ""
+    if len(issue.pro) > ind_pro:
+        dedup_note = f"同源正向材料已合并去重（{len(issue.pro)} 份 → {ind_pro} 组独立来源）。"
+    if len(issue.con) > ind_con:
+        dedup_note += f"同源反向材料已合并去重（{len(issue.con)} 份 → {ind_con} 组独立来源）。"
+
+    if state == "idle":
+        return {
+            "score": 0,
+            "level": "未主张",
+            "independent_pro": 0,
+            "independent_con": 0,
+            "dimensions": {"authenticity": 0, "corroboration": 0, "relevance": 0, "conflict_penalty": 0},
+            "dedup_note": dedup_note,
+            "disclaimer": "仅反映单项争点的材料支撑度，不代表全案胜负；核心要件缺失时单项高分不能替代举证。",
+        }
+
+    if ind_pro == 0:
+        conflict_penalty = min(60, ind_con * 25 + len(issue.flags) * 10)
+        if issue.ack_status == "confirmed":
+            final_score = max(0, min(100, round(0.40 * 90 + 0.35 * 80 + 0.25 * 95) - conflict_penalty))
+            level = "强" if final_score >= 75 and state == "covered" else ("中" if final_score >= 50 else "弱")
+            return {
+                "score": final_score,
+                "level": level,
+                "independent_pro": 0,
+                "independent_con": ind_con,
+                "dimensions": {"authenticity": 90, "corroboration": 80, "relevance": 95, "conflict_penalty": conflict_penalty},
+                "dedup_note": (dedup_note + "已人工确认被告自认，按《民事诉讼法解释》第 92 条免除该项举证缺口。").strip(),
+                "disclaimer": "仅反映单项争点的材料支撑度，不代表全案胜负；核心要件缺失时单项高分不能替代举证。",
+            }
+        return {
+            "score": 0,
+            "level": "缺失",
+            "independent_pro": 0,
+            "independent_con": ind_con,
+            "dimensions": {"authenticity": 0, "corroboration": 0, "relevance": 0, "conflict_penalty": conflict_penalty},
+            "dedup_note": dedup_note,
+            "disclaimer": "仅反映单项争点的材料支撑度，不代表全案胜负；核心要件缺失时单项高分不能替代举证。",
+        }
+
+    # 1. 真实性与核验度（按独立来源组计算：组内有 checked 记 1.0，pending 记 0.55，disputed 记 0.15）
+    group_auth = []
+    for grp in pro_groups.values():
+        statuses = {e.status for e in grp}
+        if "disputed" in statuses:
+            group_auth.append(0.15)
+        elif "checked" in statuses:
+            group_auth.append(1.0)
+        else:
+            group_auth.append(0.55)
+    authenticity = round(100 * sum(group_auth) / ind_pro)
+
+    # 2. 独立印证充分度（1组=60，2组=85，>=3组=100；同源拆多份不加分）
+    corroboration = {1: 60, 2: 85}.get(ind_pro, 100)
+
+    # 3. 争点关联度（材料关键词命中 + 陈述呼应）
+    cue_hits = sum(1 for grp in pro_groups.values() if any(re.search(issue.spec.cues, e.name + e.text) for e in grp))
+    ack_bonus = 15 if issue.ack_status == "confirmed" else (10 if issue.acknowledgment else 0)
+    relevance = round(70 * (cue_hits / ind_pro) + (20 if issue.spec.owner in issue.quotes else 0) + ack_bonus)
+    relevance = min(100, relevance)
+
+    # 4. 反向冲突扣减
+    conflict_penalty = min(60, ind_con * 25 + len(issue.contested) * 15 + len(issue.flags) * 10)
+
+    raw_score = round(0.40 * authenticity + 0.35 * corroboration + 0.25 * relevance) - conflict_penalty
+    final_score = max(0, min(100, raw_score))
+    if final_score >= 75 and state == "covered":
+        level = "强"
+    elif final_score >= 50:
+        level = "中"
+    else:
+        level = "弱"
+
+    return {
+        "score": final_score,
+        "level": level,
+        "independent_pro": ind_pro,
+        "independent_con": ind_con,
+        "dimensions": {
+            "authenticity": authenticity,
+            "corroboration": corroboration,
+            "relevance": relevance,
+            "conflict_penalty": conflict_penalty,
+        },
+        "dedup_note": dedup_note,
+        "disclaimer": "仅反映单项争点的材料支撑度，不代表全案胜负；核心要件缺失时单项高分不能替代举证。",
+    }
+
+
+def rank_questions(findings: list[dict]) -> list[dict]:
+    """按信息价值（VOI）排序高价值追问：优先追问存在冲突或缺失的核心要件。"""
+    state_weight = {"conflict": 100, "missing": 90, "pending": 60, "covered": 20, "idle": 0}
+    ranked = []
+    for f in findings:
+        if f["state"] in ("idle", "covered"):
+            continue
+        score = f.get("evidence_score", {}).get("score", 0)
+        priority = state_weight.get(f["state"], 0) + max(0, 50 - score // 2)
+        ranked.append({
+            "topic": f["key"],
+            "title": f["title"],
+            "state": f["state"],
+            "priority": priority,
+            "question": f["question"],
+            "action": f["next"],
+        })
+    ranked.sort(key=lambda x: x["priority"], reverse=True)
+    return ranked
 
 
 @dataclass
@@ -162,10 +290,17 @@ class Judge:
         if not issue.raised and not con:
             state, reason = "idle", "未定位到明确的独立抗辩或对应支持材料。不能据此推定对方承认了请求。"
         elif not pro:
-            state = "missing"
-            reason = f"尚无材料被标为支持“{issue.spec.title}”。仅凭当前陈述无法在本轮核实这一事实。"
-            if con:
-                reason += f"另有反向材料 {label(con)}，也需审查。"
+            if issue.ack_status == "confirmed" and not con and not issue.contested and not issue.flags:
+                state = "covered"
+                reason = f"虽无单独提交的支持材料，但录入人已人工确认被告陈述构成对“{issue.spec.title}”的自认，按《民事诉讼法解释》第 92 条暂记为有依据支持。"
+            elif issue.ack_status == "confirmed":
+                state = "conflict"
+                reason = f"录入人已确认被告存在自认表述，但同时存在反向材料或疑点，本轮保留争议。"
+            else:
+                state = "missing"
+                reason = f"尚无材料被标为支持“{issue.spec.title}”。仅凭当前陈述无法在本轮核实这一事实。"
+                if con:
+                    reason += f"另有反向材料 {label(con)}，也需审查。"
         elif con or issue.contested or issue.flags:
             state = "conflict"
             reason = f"支持材料有 {label(pro)}。"
@@ -188,16 +323,26 @@ class Judge:
             reason += "有还款记录不等于债务全部消灭。"
         if issue.key == "delivery" and state == "missing":
             reason += "借款约定本身不能替代对实际提供款项的审查。"
-        if issue.acknowledgment:
+        if issue.ack_status == "confirmed":
+            reason += "录入人已人工确认被告陈述构成自认（仍须结合法定例外与全案核查）。"
+        elif issue.ack_status == "rejected":
+            reason += "录入人已人工驳回疑似自认提示，该陈述不作为自认依据，仍按正常举证责任审查。"
+        elif issue.acknowledgment:
             reason += "被告陈述可能认可该项事实。须核对原话、范围及法定例外，不能将模拟陈述直接当作诉讼自认，也不能仅因缺少附件否定该事实。"
         if issue.arguments:
             reason += "代理意见仅用于确定争议，不作为独立证据。"
+        ev_score = score_issue(issue, state)
+        if ev_score["dedup_note"]:
+            reason += ev_score["dedup_note"]
         refs = (["D"] if issue.acknowledgment else []) + ids(issue.sources)
         laws = list(dict.fromkeys([*issue.laws, "P108"]))
         note = book.log(4, "judge", reason, issue.key, refs, laws, response["seq"])
         return dict(key=issue.key, title=issue.spec.title, question=issue.spec.question,
                     owner=issue.spec.owner, state=state, status=STATES[state], reason=reason, arguments=issue.arguments,
                     positive=ids(pro), negative=ids(con), laws=laws, quotes=issue.quotes,
+                    evidence_score=ev_score,
+                    acknowledgment=issue.ack_quote or issue.acknowledgment,
+                    ack_status=issue.ack_status,
                     check=attack["content"], next=issue.spec.ask,
                     moves=[start["seq"], attack["seq"], response["seq"], note["seq"]])
 
@@ -310,5 +455,64 @@ def simulate(case: Docket):
     if case.kind == "loan" and not any(word in case.plaintiff + case.defendant for word in ("借", "贷", "欠", "还款")):
         warnings.append("未识别到明显的借贷表述，请检查案由，其他纠纷建议使用通用模式。")
     return dict(headline=headline, opinion=opinion, findings=findings, events=book.events,
-                timeline=extract_dates(case), model_moves=strategist.used, warnings=warnings,
+                timeline=extract_dates(case), prioritized_questions=rank_questions(findings),
+                model_moves=strategist.used, warnings=warnings,
                 limitation="本报告仅供模拟和复核。系统依据摘要和人工标注整理，未验证事实真伪。请另核诉讼时效、管辖、适用法和合同效力，勿将结果用作裁判文书或胜诉预测。")
+
+
+def counterfactual(case: Docket, target_id: str, action: str, new_status: str = "") -> dict:
+    """反事实推演：改变单一证据变量（移除/修改核验状态/反转证明方向），对比争点状态与证据力变化。"""
+    if not any(e.id == target_id for e in case.evidence):
+        raise ValueError(f"案卷中不存在证据 {target_id}。")
+    base = simulate(case.model_copy(update={"use_model": False}))
+    mutated_evidence = []
+    for e in case.evidence:
+        if e.id != target_id:
+            mutated_evidence.append(e)
+            continue
+        if action == "remove":
+            continue
+        if action == "set_status":
+            if new_status not in ("pending", "checked", "disputed"):
+                raise ValueError("目标状态须为 pending / checked / disputed。")
+            mutated_evidence.append(e.model_copy(update={"status": new_status}))
+        elif action == "flip_direction":
+            flipped = "against" if e.direction == "support" else "support"
+            mutated_evidence.append(e.model_copy(update={"direction": flipped}))
+        else:
+            raise ValueError("不支持的反事实操作类型。")
+
+    alt_case = case.model_copy(update={"evidence": mutated_evidence, "use_model": False})
+    alt = simulate(alt_case)
+
+    base_map = {f["key"]: f for f in base["findings"]}
+    deltas = []
+    for f in alt["findings"]:
+        bf = base_map.get(f["key"])
+        if not bf:
+            continue
+        b_score = bf["evidence_score"]["score"]
+        a_score = f["evidence_score"]["score"]
+        if bf["state"] != f["state"] or b_score != a_score:
+            deltas.append({
+                "key": f["key"],
+                "title": f["title"],
+                "state_before": bf["state"],
+                "state_after": f["state"],
+                "status_before": bf["status"],
+                "status_after": f["status"],
+                "score_before": b_score,
+                "score_after": a_score,
+                "score_delta": a_score - b_score,
+            })
+
+    return {
+        "target_id": target_id,
+        "action": action,
+        "new_status": new_status,
+        "headline_before": base["headline"],
+        "headline_after": alt["headline"],
+        "headline_changed": base["headline"] != alt["headline"],
+        "deltas": deltas,
+        "prioritized_questions_after": alt["prioritized_questions"],
+    }

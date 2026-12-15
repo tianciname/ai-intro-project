@@ -19,7 +19,7 @@ function editEvidence(id){
     ${btn("capture","识别当前画面","","btn")}<small>拖动视频定位。仅识别当前帧文字，不分析声音。</small></div>
     <small id="fileState" class="amber"></small>
     <label>材料原文或摘录<textarea id="evText" maxlength="8000" placeholder="请核对识别文字，保留日期、金额和关键上下文。">${h(v.text)}</textarea></label>
-    <label>出处或定位 <small>选填</small><input id="evSource" maxlength="180" value="${h(v.source)}" placeholder="如聊天记录第 3 页、视频 00:18"></label>
+    <div class="pair"><label>出处或定位 <small>选填</small><input id="evSource" maxlength="180" value="${h(v.source)}" placeholder="如聊天记录第 3 页、视频 00:18"></label><label>同源分组 <small>选填</small><input id="evGroup" maxlength="60" value="${h(v.source_group||"")}" placeholder="同源截图与文字填同组名防重复计分"></label></div>
     <div class="pair"><label>证明方向<select id="evDir">${selectOpts({support:"支持所选事实",against:"反驳所选事实"},v.direction)}</select></label>
     <label>材料状态<select id="evStatus">${selectOpts(statuses,v.status)}</select></label></div>
     <div class="row"><b>关联争点</b>${btn("suggest","按摘录建议","","link")}</div>
@@ -27,17 +27,17 @@ function editEvidence(id){
     <small>按要证明的事实选择。例如还款回单可勾选“支持已还款”。如果同一材料对不同争点方向相反，请分开摘录。</small>
     <small id="evError" role="alert"></small></div>`,
     (editing?btn("remove","移除","trash","link danger"):"")+btn("close","取消")+btn("evSave","确认材料","check","btn primary"),true);
-  if(active()){$("#evSide").value=live.seat[0];$("#evSide").disabled=true;}
+  if(active()){$("#evSide").value=(live.active_seat||live.seat)[0];$("#evSide").disabled=true;}
 }
 function saveEvidence(){
   const name=$("#evName").value.trim(),text=$("#evText").value.trim();
   if(!name||!text){$("#evError").textContent="请填写材料名称和摘录。";return}
   const id=editing?.id||"E"+String(Math.max(0,...draft.evidence.concat(pendingEvidence).map(x=>Number(x.id.slice(1))))+1).padStart(2,"0");
   const ev={id,name,side:$("#evSide").value,text,topics:$$('[name="topic"]:checked').map(e=>e.value),
-    direction:$("#evDir").value,status:$("#evStatus").value,source:$("#evSource").value.trim()};
+    direction:$("#evDir").value,status:$("#evStatus").value,source:$("#evSource").value.trim(),source_group:($("#evGroup")?.value||"").trim()};
   if(active()){
     if(!live.waiting||pendingEvidence.length>=8||draft.evidence.length+pendingEvidence.length>=40)return toast("本轮已达补证上限。");
-    ev.side=live.seat[0];pendingEvidence.push(ev);modal.close();drawSeat();return;
+    ev.side=(live.active_seat||live.seat)[0];pendingEvidence.push(ev);modal.close();drawSeat();return;
   }
   if(editing)draft.evidence[draft.evidence.indexOf(editing)]=ev;
   else draft.evidence.push(ev);
@@ -107,7 +107,7 @@ function reportMarkdown(){
   const keys=[...new Set(r.events.flatMap(e=>e.laws))];
   const lines=["# "+safe(c.title)+" · 模拟庭审报告",kinds[c.kind]+" / "+perspectives[perspective]+" / 模型发言 "+r.model_moves+" 次",r.limitation,
     ...r.warnings.map(safe),"## "+safe(r.headline),safe(r.opinion)];
-  if(r.live)lines.push("## 互动庭审归纳",safe(r.closing),"参与席位　"+seatNames[r.seat]);
+  if(r.live)lines.push("## 互动庭审归纳",safe(r.closing),"参与席位　"+((r.seats||[]).length>1?r.seats.map(s=>seatNames[s]||s).join("、"):seatNames[r.seat]));
   if(caseMeta)lines.push("## 数据来源",caseMeta.source,caseMeta.url,caseMeta.limits||"公开材料摘要",...Object.entries(sourceExport().images).map(([k,x])=>k+" "+x.location+" · SHA-256 "+x.sha256));
   if(replayCase)lines.push("## 公开案例对照",safe(replayCase.target.result),replayCase.url);
   if(previous)lines.push("## 与上轮对比",...changes().map(safe));
@@ -122,7 +122,7 @@ function reportMarkdown(){
 }
 async function act(a,v){
   if(busy&&["load","new","create","import","replay","run","settings"].includes(a))return toast("请等待本次推演完成。");
-  if(active()&&["create","new","rename","loadReal","examples","load","import","run","add","edit","remove","replay","editor","draftEdit","without","showTruth"].includes(a))return toast("庭审中请先结束本轮，或在自己的席位补证。");
+  if(active()&&["create","new","rename","loadReal","examples","load","import","run","add","edit","remove","replay","editor","draftEdit","without","cf","ack","showTruth"].includes(a))return toast("庭审中请先结束本轮，或在自己的席位补证。");
   switch(a){
     case "close": modal.close();break;
     case "help":return showGuide();
@@ -140,7 +140,7 @@ async function act(a,v){
     }
     case "create":case "retitle":{
       const name=$("#title").value.trim()||"未命名案件";
-      if(a==="create")mount({title:name,kind:$("#newKind").value,plaintiff:"",defendant:"",p_context:"",d_context:"",p_argument:"",d_argument:"",evidence:[],use_model:false},"自建");
+      if(a==="create")mount({title:name,kind:$("#newKind").value,plaintiff:"",defendant:"",p_context:"",d_context:"",p_argument:"",d_argument:"",evidence:[],ack_overrides:{},use_model:false},"自建");
       else{draft.title=name;render()}
       modal.close();break;
     }
@@ -189,6 +189,28 @@ async function act(a,v){
     case "inspect":document.querySelector(".inspector")?.classList.toggle("reveal");return;
     case "showTruth":return showTruth();
     case "caseSource":return sourceInfo();
+    case "ack":{
+      const [key, decision]=String(v||"").split("|");
+      draft.ack_overrides={...(draft.ack_overrides||{})};
+      if(decision==="clear")delete draft.ack_overrides[key];
+      else draft.ack_overrides[key]=decision;
+      await run();
+      toast(decision==="confirmed"?"已确认自认并重新复核。":decision==="rejected"?"已驳回自认提示并重新复核。":"已恢复疑似自认待核状态。");
+      break;
+    }
+    case "cf":{
+      const [target_id, action, new_status=""]=String(v||"").split("|");
+      const base=snapshot;
+      const res=await api("counterfactual",{docket:{...base,use_model:false},target_id,action,new_status});
+      if(!modal.open||base!==snapshot)return;
+      const titles={remove:"假设去掉 "+target_id,set_status:"假设将 "+target_id+" 改为「"+(statuses[new_status]||new_status)+"」",flip_direction:"假设反转 "+target_id+" 证明方向"};
+      const rows=(res.deltas||[]).map(d=>{
+        const sign=d.score_delta>0?"+"+d.score_delta:String(d.score_delta);
+        const cls=d.score_delta>0?"pos":d.score_delta<0?"neg":"";
+        return `<div class="cfDelta"><strong>${h(d.title)}</strong><span>${h(d.status_before)} → ${h(d.status_after)}</span><em class="${cls}">证据力 ${d.score_before} → ${d.score_after}（${sign}）</em></div>`;
+      }).join("");
+      openBox("反事实推演 · "+(titles[action]||target_id),`<p>原意见　${h(res.headline_before)}</p><div class="advice">推演后　${h(res.headline_after)}${res.headline_changed?"（结论有变化）":"（主意见未变）"}</div>${rows||"<p>未触发争点状态或证据力分值变化。</p>"}<small>单变量反事实推演不会修改当前案卷草稿。</small>`,btn("ref","返回原文","","btn",target_id));break;
+    }
     case "without":{
       const base=snapshot,report=result;
       const less=await api("hearing",{...base,evidence:base.evidence.filter(e=>e.id!==v),use_model:false});

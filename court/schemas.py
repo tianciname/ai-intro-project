@@ -20,6 +20,7 @@ class Evidence(Input):
     direction: Literal["support", "against"] = "support"
     status: Literal["pending", "checked", "disputed"] = "pending"
     source: str = Field(default="", max_length=180)
+    source_group: str = Field(default="", max_length=60)
 
     @model_validator(mode="after")
     def distinct(self):
@@ -38,6 +39,7 @@ class Docket(Input):
     p_argument: str = Field(default="", max_length=1200)
     d_argument: str = Field(default="", max_length=1200)
     evidence: list[Evidence] = Field(default_factory=list, max_length=40)
+    ack_overrides: dict[Literal["agreement", "delivery"], Literal["confirmed", "rejected"]] = Field(default_factory=dict)
     use_model: bool = False
 
     @model_validator(mode="after")
