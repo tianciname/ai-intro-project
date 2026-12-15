@@ -1,5 +1,11 @@
 """按争点查表。规则卡只是条文摘要，完整文本以来源页为准。"""
 from dataclasses import asdict, dataclass
+from datetime import date
+from functools import lru_cache
+import json
+from pathlib import Path
+
+VERSIONS_PATH = Path(__file__).resolve().parents[1] / "data" / "law_versions.json"
 
 CIVIL = ("民法典", "2021-01-01 施行", "https://www.stats.gov.cn/gk/tjfg/xgfxfg/202503/t20250312_1958939.html")
 PROCEDURE = ("民诉法解释", "2022 年修正", "https://www.court.gov.cn/fabu/xiangqing/353651.html")
@@ -9,7 +15,7 @@ PROOF = ("民事诉讼证据规定", "2019 年修正", "https://www.court.gov.cn
 
 def article(source, number, summary):
     title, version, url = source
-    return dict(title=title, number=number, version=version, url=url, summary=summary)
+    return dict(title=title, source=title, number=number, version=version, url=url, summary=summary)
 
 
 COPYRIGHT = ("著作权法", "2020 年修正", "https://wb.flk.npc.gov.cn/flfg/PDF/3d00c03d87cf4863878081a3e1b54638.pdf")
@@ -32,6 +38,78 @@ LAWS = {
     "L15": article(LENDING, 15, "仅凭债权凭证起诉且对方主张已经还款时，先审查还款证据，再审查债权存续。若对方合理说明未实际借款，需结合交付等情况综合判断。"),
     "L16": article(LENDING, 16, "仅凭金融机构转账凭证起诉且对方称系清偿旧债或其他债务时，对方须为该抗辩举证，提供相应证据后原告仍须证明借贷成立。"),
 }
+
+
+def _merge_corpus():
+    """把 data/law_corpus.jsonl 的条文并入规则表。已收录的条目保留本项目摘要。"""
+    path = Path(__file__).resolve().parents[1] / "data" / "law_corpus.jsonl"
+    try:
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except (OSError, ValueError):
+        return 0
+    added = 0
+    for row in rows:
+        code = row.get("code")
+        if not code or code in LAWS:
+            continue
+        LAWS[code] = dict(title=row["title"], source=row["title"], number=row["number"],
+                          version=row["version"], url=row["url"], summary=row["summary"],
+                          keywords=row.get("keywords", ""), domain=row.get("domain", []))
+        added += 1
+    return added
+
+
+_merge_corpus()
+
+
+@lru_cache
+def _sources():
+    """按法源汇总版本区间，最新的在前。缺失文件时返回空表，不阻断庭审。"""
+    try:
+        raw = json.loads(VERSIONS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {name: sorted(rows, key=lambda row: row["from"], reverse=True)
+            for name, rows in raw.items()}
+
+
+def source_of(entry):
+    """把条文归到登记过的法源名。允许语料使用全称（如最高人民法院关于……的规定）。"""
+    title = entry.get("source") or entry["title"]
+    for name in _sources():
+        for alias in {name, name.replace("司法解释", "")}:
+            if alias and (alias == title or alias in title or title in alias):
+                return name
+    return title
+
+
+def applicable(code, when=None):
+    """按关键事实发生日判断条文适用版本。when 为空时只标注现行版本。"""
+    entry = LAWS.get(code)
+    if entry is None:
+        raise KeyError(code)
+    rows = _sources().get(source_of(entry)) or []
+    base = dict(code=code, title=entry["title"], number=entry["number"], url=entry["url"])
+    if not rows:
+        return base | dict(version=entry["version"], status="unknown", effective_from=None,
+                           note="未登记版本区间，请按来源页核实施行与失效时间。")
+    latest = rows[0]
+    if when is None:
+        return base | dict(version=latest["version"], status="unknown", effective_from=latest["from"],
+                           note="未填写关键事实发生日，先按现行版本展示。")
+    day = when if isinstance(when, date) else date.fromisoformat(str(when))
+    for index, row in enumerate(rows):
+        start = date.fromisoformat(row["from"])
+        end = date.fromisoformat(row["to"]) if row.get("to") else None
+        if day >= start and (end is None or day < end):
+            current = index == 0
+            note = ("案件发生时适用该版本。" if current
+                    else f"案件发生在{row['version']}期间，现行版本为{latest['version']}。")
+            return base | dict(version=row["version"], status="current" if current else "superseded",
+                               effective_from=row["from"], note=note)
+    earliest = rows[-1]
+    return base | dict(version=earliest["version"], status="not_yet", effective_from=earliest["from"],
+                       note="发生日早于已登记的施行日期，请人工核对当时有效的文本。")
 
 
 @dataclass(frozen=True)
@@ -97,6 +175,16 @@ def topics_for(kind):
     return ("agreement", "delivery", "term", "repaid", "interest") if kind == "loan" else ("basis", "breach", "loss", "excuse")
 
 
+def cited_codes(kinds=("loan", "general", "copyright")):
+    """某类案由会引用到的条文代码，供版本核对与界面展示。"""
+    return sorted({code for kind in kinds for key in topics_for(kind) for code in TOPICS[key].laws})
+
+
 def catalog():
     return dict(laws=LAWS, topics={k: asdict(v) for k, v in TOPICS.items()},
                 groups={k: topics_for(k) for k in ("loan", "general", "copyright")})
+
+
+_missing = {code for spec in TOPICS.values() for code in spec.laws} - set(LAWS)
+if _missing:  # 争点引用了未登记的条文，说明语料与规则表脱节，导入即报错。
+    raise RuntimeError("争点引用了未登记的条文：" + "、".join(sorted(_missing)))

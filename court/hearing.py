@@ -1,7 +1,7 @@
 """六个角色通过书记员事件簿交流。事实材料、质证策略和意见分层。"""
 from dataclasses import dataclass, field
 
-from .law import LAWS
+from .law import LAWS, applicable
 from .model import Strategist
 from .reading import Issue, excerpt, extract_dates, issues_for
 from .schemas import Docket
@@ -297,6 +297,9 @@ def simulate(case: Docket):
     for i in issues:
         responses[i.key] = lawyers[i.spec.owner].reply(i, attacks[i.key], book)
     findings = [judge.review(i, (proposals[i.key], attacks[i.key], responses[i.key]), book) for i in issues]
+    for finding in findings:
+        # 版本信息单列，避免改写评议理由，界面与模型上下文各自取用。
+        finding["law_versions"] = [applicable(code, case.occurred) for code in finding["laws"]]
     headline, opinion = judge.opinion(case, findings)
     book.log(4, "judge", opinion, laws=list(dict.fromkeys(law for f in findings for law in f["laws"])))
     book.close(findings)
@@ -311,4 +314,5 @@ def simulate(case: Docket):
         warnings.append("未识别到明显的借贷表述，请检查案由，其他纠纷建议使用通用模式。")
     return dict(headline=headline, opinion=opinion, findings=findings, events=book.events,
                 timeline=extract_dates(case), model_moves=strategist.used, warnings=warnings,
+                occurred=case.occurred.isoformat() if case.occurred else None,
                 limitation="本报告仅供模拟和复核。系统依据摘要和人工标注整理，未验证事实真伪。请另核诉讼时效、管辖、适用法和合同效力，勿将结果用作裁判文书或胜诉预测。")
