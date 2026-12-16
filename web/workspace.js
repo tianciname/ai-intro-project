@@ -38,11 +38,17 @@ function screen(name, ...children) {
   if (reset) main.scrollTop = 0;
 }
 function anchorButton(title, work) { return button(title, work, "quiet"); }
-const field = (name, value = "", type = "text", max = 8000) =>
-  el("input", {name, type, value, maxlength: max});
-function area(name, value = "", max = 8000) {
-  return el("textarea", {name, maxlength: max}, value);
+const field = (name, value = "", type = "text", max = 8000, placeholder = "") =>
+  el("input", {name, type, value, maxlength: max, placeholder});
+function area(name, value = "", max = 8000, placeholder = "") {
+  const input = el("textarea", {name, maxlength: max, placeholder}, value);
+  return input;
 }
+const hint = value => el("p", {class: "field-hint"}, value);
+const checkRow = (name, title, note = "", checked = false) =>
+  el("label", {class: "check-row"},
+    el("input", {name, type: "checkbox", ...(checked ? {checked: ""} : {})}),
+    el("span", {class: "check-copy"}, el("strong", {}, title), note ? el("small", {}, note) : null));
 function select(name, choices, value) {
   const input = el("select", {name}, ...choices.map(([key, title]) => el("option", {value: key}, title)));
   input.value = value ?? choices[0]?.[0] ?? "";
@@ -96,7 +102,7 @@ function form(title, work, ...children) {
   return node;
 }
 function navigation() {
-  const demo = el("a", {href: "/demo", class: "nav-link"}, "真实案例");
+  const demo = el("a", {href: "/demo", class: "nav-link"}, "公开案例演示");
   if (!state.user) {
     account.replaceChildren(demo);
     railNew.replaceChildren();
@@ -105,8 +111,11 @@ function navigation() {
   }
   account.replaceChildren(button("我的案件", listCases, "nav-link active"), demo);
   railNew.replaceChildren(button("＋ 新建案件", () => showCaseForm(), "rail-primary"));
-  railAccount.replaceChildren(el("small", {}, state.user.email),
-    anchorButton("退出", async () => {
+  const initial = (state.user.email || "我").slice(0, 1).toUpperCase();
+  railAccount.replaceChildren(el("div", {class: "rail-user"},
+    el("span", {class: "rail-avatar", "aria-hidden": "true"}, initial),
+    el("div", {class: "rail-user-copy"}, el("small", {}, "当前账号"), el("strong", {}, state.user.email))),
+    anchorButton("退出登录", async () => {
       await post("/api/account/logout");
       state.user = state.case = state.run = null;
       showLogin();
@@ -114,12 +123,12 @@ function navigation() {
 }
 function showLogin(register = false, reset = false) {
   navigation();
-  const fields = reset ? [] : [label("邮箱", field("email", "", "email", 254))];
-  const password = field("password", "", "password", 128);
+  const fields = reset ? [] : [label("邮箱", field("email", "", "email", 254, "name@example.com"))];
+  const password = field("password", "", "password", 128, register || reset ? "设置至少 12 位密码" : "输入密码");
   password.required = true;
   password.minLength = 12;
   password.autocomplete = register || reset ? "new-password" : "current-password";
-  const submit = form(reset ? "重设密码" : register ? "注册" : "登录", async data => {
+  const submit = form(reset ? "重设密码" : register ? "注册并进入工作台" : "登录工作台", async data => {
     const request = Object.fromEntries(data);
     if (reset) {
       request.token = new URLSearchParams(location.hash.slice(1)).get("reset");
@@ -131,18 +140,23 @@ function showLogin(register = false, reset = false) {
     }
     state.user = await post("/api/account/" + (register ? "register" : "login"), request);
     await listCases();
-  }, ...fields, label("密码", password));
-  const section = panel("auth-form", el("h1", {}, reset ? "重设密码" : register ? "创建账号" : "登录工作台"),
-    text("保存私有案卷，从上次进度继续。", "muted"),
+  }, ...fields, label("密码", password), reset ? null : hint("密码至少 12 位字符。"));
+  const section = panel("auth-form",
+    el("span", {class: "eyebrow"}, reset ? "账号安全" : register ? "注册账号" : "私有工作台"),
+    el("h1", {}, reset ? "重设密码" : register ? "创建你的工作台" : "登录工作台"),
+    text(reset ? "输入新密码后，旧会话将全部退出。" : "保存私有案卷，从上次进度继续。", "muted"),
     submit,
-    actions(anchorButton(register || reset ? "返回登录" : "注册账号", () => showLogin(!register && !reset)),
-      !reset && !register ? anchorButton("找回密码", showForgot) : null));
+    actions(anchorButton(register || reset ? "返回登录" : "注册新账号", () => showLogin(!register && !reset)),
+      !reset && !register ? anchorButton("忘记密码？", showForgot) : null));
   screen("auth-screen", el("div", {class: "auth-layout"},
     el("section", {class: "auth-hero"}, el("div", {class: "hero-copy"},
+      el("span", {class: "hero-badge"}, "听讼 · 模拟法庭"),
       el("h2", {}, "把庭审先走一遍"),
-      text("带着自己的陈述和证据，听双方如何交锋，再看看补充材料能否改变结果。")),
+      text("带着自己的陈述和证据，听法官与双方如何交锋，再看看补充材料能否改变结果。"),
+      el("a", {class: "hero-demo-link", href: "/demo"}, "不想登录？先看公开案例演示 →")),
       el("ul", {class: "hero-steps"},
-        ...["整理你的案卷", "旁听双方攻防", "对比补证前后"].map(step => el("li", {}, step)))),
+        ...[["整理案卷", "上传材料、核对证据、标注出处"], ["旁听攻防", "法官主持，双方分条陈述与质证"], ["对比补证", "反事实推演，看看结果如何变化"]].map(([title, note]) =>
+          el("li", {}, el("strong", {}, title), el("span", {}, note))))),
     section));
 }
 function showForgot() {
@@ -157,30 +171,37 @@ async function listCases() {
   state.case = state.run = null;
   const published = state.config.public.find(item => item.id === "BJ23");
   const sampleAssets = published ? Object.values(published.attachments || {}).flat().slice(0, 2) : [];
+  const finished = cases.reduce((total, item) => total + (Number(item.runs) || 0), 0);
   screen("dashboard",
-    heading("我的案件", "整理材料、预演庭审，看看哪些信息能改变模拟结果。",
-      button("新建案件", () => showCaseForm(), "primary")),
-    el("section", {class: "saved-cases", "aria-label": "已保存案卷"}, el("h2", {}, "已保存案卷"),
+    heading("我的案件", "整理陈述与证据、预演双方庭审，看看哪些材料会改变模拟结果。",
+      button("＋ 新建案件", () => showCaseForm(), "primary")),
+    el("section", {class: "saved-cases", "aria-label": "已保存案卷"},
+      el("div", {class: "section-heading"}, el("h2", {}, "已保存案卷"),
+        el("span", {class: "count-pill"}, cases.length + " 个案卷"),
+        el("span", {class: "count-pill"}, finished + " 场庭审记录")),
       panel("case-list", ...(cases.length ? cases.map(item => el("article", {class: "case-row"},
         el("div", {class: "case-icon", "aria-hidden": "true"}, "卷"),
         el("div", {class: "case-name"}, el("h3", {}, item.title),
-          el("div", {class: "meta"}, kindNames[item.kind], sideName(item.seat), item.runs ? "有庭审记录" : "尚未开庭")),
-        button("打开案卷", () => openCase(item.id), "secondary"))) :
-        [text("暂无案卷。可以新建案件，或从下方的虚构案例开始。", "empty-state")]))),
+          el("div", {class: "meta"}, tag(kindNames[item.kind] || "民事争议"), tag("我是" + sideName(item.seat)),
+            item.runs ? el("span", {class: "meta-dot"}, "已有 " + item.runs + " 场庭审记录") : el("span", {class: "meta-dot"}, "尚未开庭"))),
+        button("进入案卷", () => openCase(item.id), "secondary"))) :
+        [text("还没有案卷。可以新建案件，或从下方体验案例开始。", "empty-state")]))),
     el("section", {class: "practice-section", "aria-label": "体验案例"},
-      el("div", {class: "section-heading"}, el("h2", {}, "体验案例"), text("内含双方陈述和材料，可以直接开庭。", "muted")),
-      el("div", {class: "practice-grid"}, ...templates.map(item => panel("practice-card",
-        el("div", {class: "meta"}, tag(item.label, "green"), "体验身份 · " + sideName(item.seat)),
+      el("div", {class: "section-heading"}, el("h2", {}, "体验案例"), text("内置双方陈述与证据材料，创建后可直接开庭预演。", "muted")),
+      el("div", {class: "practice-grid"}, ...templates.map((item, index) => panel("practice-card",
+        el("div", {class: "practice-top"}, el("span", {class: "practice-index"}, String(index + 1).padStart(2, "0")),
+          tag(item.label, "green"), el("span", {class: "meta"}, "我是" + sideName(item.seat))),
         el("h3", {}, item.question), text(item.summary, "muted"),
-        button("使用案例", async () => {
+        button("创建此案卷", async () => {
           const result = await post("/api/cases/practice/" + item.key);
           await openCase(result.id);
         }, "secondary"))))),
     published ? panel("public-feature",
       el("div", {class: "album"}, ...sampleAssets.map(id => publicThumbnail(state.config.manifest[id]))),
-      el("div", {}, el("h2", {}, "公开案例图像"),
-        text("查看原公开判决附图，也可以在自己的工作台里预演这个案例。", "muted"),
-        button("用公开案例预演", async () => {
+      el("div", {class: "public-copy"}, el("span", {class: "eyebrow"}, "公开案例"),
+        el("h2", {}, published.title || "公开案例预览"),
+        text("查看公开判决附图，也可以在自己的工作台里预演这个案例。", "muted"),
+        button("用此公开案例预演", async () => {
           const result = await post("/api/cases", {seat: "p", docket: published.docket});
           await openCase(result.id);
         }, "secondary"))) : null);
@@ -188,7 +209,7 @@ async function listCases() {
 function showCaseForm(saved = null) {
   const docket = saved?.docket || {};
   const kinds = Object.entries(kindNames);
-  const submit = form("保存案卷", async data => {
+  const submit = form("保存并进入案卷", async data => {
     const values = Object.fromEntries(data);
     const mine = values.mine.trim();
     if (!mine) throw new Error("请填写你想在庭审中说明的事实和诉求。");
@@ -201,14 +222,21 @@ function showCaseForm(saved = null) {
       await post("/api/cases", input);
     await openCase(opened.id);
   },
-  label("案件名称", field("title", docket.title || "", "text", 80)),
-  label("争议类型", select("kind", kinds, docket.kind)),
-  label("关键事实发生日（可留空）", field("occurred", docket.occurred || "", "date")),
-  label("我的身份", select("seat", [["p", "原告"], ["d", "被告"]], saved?.seat)),
-  label("我的陈述和诉求", area("mine", saved?.seat === "d" ? docket.defendant : docket.plaintiff || "")),
-  label("我知道的对方说法（可留空）", area("other", saved?.seat === "d" ? docket.plaintiff : docket.defendant || "")));
-  screen("form-screen", heading(saved ? "修改案卷" : "新建案件", "先写清你知道的事实和诉求，附件可以在保存后上传。"),
-    panel("paper-form", submit, anchorButton("返回", () => saved ? openCase(saved.id) : listCases())));
+  el("div", {class: "form-grid"},
+    fieldGroup("案件名称", field("title", docket.title || "", "text", 80, "例如：朋友间的借款争议"), "给案卷起一个方便识别、不会泄露隐私的名称"),
+    fieldGroup("争议类型", select("kind", kinds, docket.kind), "不同类型会对应不同的审查争点与法条"),
+    fieldGroup("关键事实发生日（选填）", field("occurred", docket.occurred || "", "date"), "用于判断应当适用哪一版本的法条"),
+    fieldGroup("我在庭审中的身份", select("seat", [["p", "原告"], ["d", "被告"]], saved?.seat), "决定发言顺序、举证责任与界面视角"),
+    fieldGroup("我的陈述和诉求（必填）", area("mine", saved?.seat === "d" ? docket.defendant : docket.plaintiff || "", 8000,
+      "按时间顺序写清经过、金额和你的诉求，例如：某年某月转账多少，对方何时到期未还……"), "越具体、越有材料对应，模拟分析越有参考价值", "span-2"),
+    fieldGroup("我知道的对方说法（选填）", area("other", saved?.seat === "d" ? docket.plaintiff : docket.defendant || "", 8000,
+      "如果不清楚可以留空，系统会标注为待核实"), "用于模拟对方的抗辩与质证方向", "span-2")));
+  screen("form-screen", heading(saved ? "修改案卷" : "新建案件", "先写清你知道的事实和诉求，保存后即可上传证据并开始模拟庭审。"),
+    panel("paper-form", submit, actions(anchorButton("取消并返回", () => saved ? openCase(saved.id) : listCases()))));
+}
+function fieldGroup(title, input, note = "", className = "") {
+  return el("label", {class: "field-group " + className}, el("span", {class: "field-title"}, title), input,
+    note ? el("small", {class: "field-hint"}, note) : null);
 }
 
 mediaDialog.addEventListener("close", () => {
@@ -351,7 +379,7 @@ function evidenceEntries(docket, manage = false) {
         text(sideName(item.side) + "提交", "muted"), text(item.text, "speech")),
       item.locators?.length ? el("div", {class: "locator-row"}, ...item.locators.map(locator =>
         button(locatorLabel(locator), () => openLocator(item, locator), "locator-chip"))) : null,
-      manage ? el("div", {class: "evidence-tools"}, button("定位", () => showLocators(item.id), "quiet")) : null,
+      manage ? el("div", {class: "evidence-tools"}, button("标注材料位置", () => showLocators(item.id), "quiet")) : null,
       ...(assets.length ? [el("div", {class: "album"}, ...assets.map(publicThumbnail))] : []),
       practiceAudio ? el("div", {class: "training-audio"}, text("证人陈述 · 合成朗读", "muted"),
         el("audio", {src: "/static/exhibits/practice-witness.wav", controls: "", preload: "none",
@@ -361,9 +389,9 @@ function evidenceEntries(docket, manage = false) {
     const playable = /^(image|audio|video)\//.test(material.media_type);
     return el("div", {class: "attachment-row"},
       el("div", {}, link(material.filename, caseUrl() + "/materials/" + material.id + "/file"),
-        el("div", {class: "meta"}, tag(material.evidence_code || "待确认"))),
-      playable ? anchorButton("预览", () => previewUpload(material)) : null,
-      manage ? anchorButton(material.version ? "修改材料摘要" : "确认材料摘要", () => showConfirmation(material)) : null);
+        el("div", {class: "meta"}, tag(material.evidence_code || "待登记"))),
+      playable ? anchorButton("预览原件", () => previewUpload(material)) : null,
+      manage ? anchorButton(material.version ? "修改登记信息" : "登记为证据", () => showConfirmation(material)) : null);
   })];
 }
 
@@ -373,15 +401,14 @@ async function openCase(id) {
   state.run = null;
   state.inspector = "proofs";
   const saved = state.case;
-  const consent = el("input", {name: "consent", type: "checkbox"});
   const model = state.config.model;
-  const modes = [["auto", "由法官决定（不限轮数）"], ["1", "模拟对照：1 轮"],
-    ["2", "模拟对照：2 轮"], ["3", "模拟对照：3 轮"], ["4", "模拟对照：4 轮"]];
+  const modes = [["auto", "由法官决定（推荐，不设轮数上限）"], ["1", "固定 1 轮（对照演示）"],
+    ["2", "固定 2 轮（对照演示）"], ["3", "固定 3 轮（对照演示）"], ["4", "固定 4 轮（对照演示）"]];
   let starting = false;
   async function startHearing(data, automatic) {
     if (starting) return;
     if (!model.available) throw new Error("请先在本机配置 DeepSeek API Key 或自研模型，再发起庭审。");
-    if (model.external && !data.has("consent")) throw new Error("请确认允许向模型发送本案材料文本。");
+    if (model.external && !data.has("consent")) throw new Error("请勾选同意向模型发送本案材料，再开始庭审。");
     starting = true;
     const rounds = data.get("rounds");
     const hotseat = data.has("hotseat") ? {seats: ["p_lawyer", "d_lawyer"]} : {};
@@ -397,53 +424,73 @@ async function openCase(id) {
       starting = false;
     }
   }
-  const start = form("开始庭审", data => startHearing(data, false), label("辩论轮数（模拟设置）", select("rounds", modes)),
-  state.case.seat === "court" ? null :
-    label("本机热座：原告律师与被告律师轮流由本机发言（教学演示用）",
-      el("input", {name: "hotseat", type: "checkbox"})),
-  label("允许智能体在庭审中联网检索公开法律资料（未配置检索服务时自动跳过）",
-    el("input", {name: "web", type: "checkbox", checked: ""})),
-  text(model.available ? "庭审模型 · " + model.model : "DeepSeek 模型尚未配置。", "muted"),
-  model.available && model.external ? label("同意向模型发送案卷文本、证据摘录和庭审记录", consent) : null);
+  const start = form("逐步开庭", data => startHearing(data, false),
+    fieldGroup("辩论轮数", select("rounds", modes), "默认由法官根据争议是否收敛决定何时进入评议；固定轮数仅用于对照演示。"),
+    state.case.seat === "court" ? null :
+      checkRow("hotseat", "本机热座演示", "原告律师与被告律师均由本机 AI 扮演，适合教学演示。"),
+    checkRow("web", "庭审中联网检索公开法律资料", "未配置检索服务时自动跳过，不会伪造引用来源。", true),
+    el("div", {class: "model-status"},
+      tag(model.available ? "模型已就绪" : "模型未配置", model.available ? "green" : "amber"),
+      el("span", {}, model.available ? "当前模型 · " + model.model : "请先配置 DeepSeek API Key 或自研模型")),
+    model.available && model.external ?
+      checkRow("consent", "同意向模型发送案卷文本与庭审记录", "案卷陈述、证据摘录与庭审记录将发送给当前配置的模型服务。") : null);
   const manual = start.querySelector("[type=submit]");
   manual.className = "secondary";
-  start.append(actions(button("一键模拟", () => startHearing(new FormData(start), true), "primary"), manual));
+  manual.textContent = "逐步开庭";
+  start.append(
+    el("p", {class: "mode-note"}, "一键自动：系统连续推进至模拟判决。逐步开庭：在每个发言节点停下来，由你确认、继续或亲自陈述。"),
+    el("div", {class: "mode-actions"},
+      button("一键自动庭审", () => startHearing(new FormData(start), true), "primary"), manual));
   if (!model.available) start.append(anchorButton("刷新模型状态", () => openCase(id)));
-  const upload = form("上传材料", async data => {
+  const upload = form("上传附件", async data => {
     const file = data.get("file");
-    if (!file?.size) throw new Error("请先选择附件。");
+    if (!file?.size) throw new Error("请先选择要上传的附件。");
     await api(caseUrl() + "/materials?name=" + encodeURIComponent(file.name), {method: "POST", file});
     await openCase(id);
-  }, label("选择图片、PDF、流水或音视频", el("input", {name: "file", type: "file",
-    accept: ".jpg,.jpeg,.png,.webp,.bmp,.pdf,.csv,.txt,.mp3,.wav,.m4a,.mp4,.webm"})));
-  const practiceNote = saved.practice ? panel("practice-note", el("h2", {}, "补证练习"),
-    text("先跑完一场原庭审，解锁一份补充材料，再回到质证节点对比结果。", "muted"),
+  }, label("选择图片、PDF、CSV 流水、文本或音视频",
+    el("input", {name: "file", type: "file",
+      accept: ".jpg,.jpeg,.png,.webp,.bmp,.pdf,.csv,.txt,.mp3,.wav,.m4a,.mp4,.webm"})));
+  const practiceNote = saved.practice ? panel("practice-note",
+    el("span", {class: "eyebrow"}, "补证练习"),
+    el("h2", {}, "补交材料，再推演一次"),
+    text("先完成一场原庭审，解锁一份补充材料，再回到质证节点对比补交前后的结果。", "muted"),
     saved.docket.evidence.some(item => item.id === saved.practice.supplement.id) ?
-      tag("补充材料已解锁", "green") : button("解锁补充材料", async () => {
+      tag("补充材料 " + saved.practice.supplement.id + " 已解锁", "green") :
+      button("解锁补充材料 " + saved.practice.supplement.id, async () => {
         const added = await post(caseUrl() + "/practice-supplement");
         await openCase(id);
-        showNotice("已解锁 " + added.id + "，可回到原庭审选择补交。");
+        showNotice("已解锁补充材料 " + added.id + "，可回到庭审结果中选择补交推演。");
       }, "secondary")) : null;
   let preview = null;
   try { preview = await post("/api/hearing", {...saved.docket, use_model: false}); }
   catch (error) { preview = null; }
+  const savedRuns = saved.runs.length ? el("div", {class: "saved-runs"},
+    el("h3", {}, "已有庭审记录"),
+    ...saved.runs.map((run, index) => el("div", {class: "saved-run"},
+      el("div", {class: "saved-run-copy"},
+        el("strong", {}, "第 " + (index + 1) + " 场 · " + (run.completed ? "已完成" : "进行中")),
+        text(run.completed ? (run.parent_id ? "补证推演已生成模拟判决" : "已生成模拟判决，可继续查看或推演") :
+          "已保存 " + run.current_revision + " 次发言，可继续推进", "muted")),
+      anchorButton((run.completed ? run.parent_id ? "查看推演结果" : "查看庭审结果" :
+        run.parent_id ? "继续推演" : "继续这场庭审"),
+        async () => renderRun(await api(caseUrl() + "/runs/" + run.id)))))) :
+    text("还没有庭审记录。选择上方方式发起第一场模拟庭审。", "muted");
   screen("case-screen",
-    anchorButton("‹ 我的案件", listCases),
-    heading(saved.docket.title, (kindNames[saved.docket.kind] || "") + " · 我是" + sideName(saved.seat),
-      button("编辑案卷", () => showCaseForm(saved), "secondary")),
+    el("div", {class: "back-row"}, anchorButton("‹ 返回我的案件", listCases),
+      tag((kindNames[saved.docket.kind] || "民事争议"), "green"), tag("我是" + sideName(saved.seat))),
+    heading(saved.docket.title, "整理陈述与证据，或直接发起模拟庭审。",
+      button("编辑案卷信息", () => showCaseForm(saved), "secondary")),
     el("div", {class: "grid case-grid"},
-      el("div", {}, panel("statement-sheet", el("h2", {}, "双方陈述"),
-        el("h3", {}, "原告"), text(saved.docket.plaintiff, "speech"),
-        el("h3", {}, "被告"), text(saved.docket.defendant, "speech")),
-      panel("evidence-sheet", el("div", {class: "row"}, el("h2", {}, "案卷材料"),
-        button("打开检索", showResearch, "quiet")),
-      ...evidenceEntries(saved.docket, true), el("details", {}, el("summary", {}, "上传新的附件"), upload))),
-      el("aside", {}, panel("case-start", el("h2", {}, "模拟庭审"), start,
-        ...saved.runs.map((run, index) => el("div", {class: "saved-run"},
-          anchorButton((run.completed ? run.parent_id ? "查看推演结果 " : "查看模拟判决 " :
-            run.parent_id ? "继续推演 " : "继续查看庭审 ") + (index + 1),
-            async () => renderRun(await api(caseUrl() + "/runs/" + run.id))),
-          text(run.completed ? "已结束" : "已保存 " + run.current_revision + " 次发言", "muted")))), practiceNote)),
+      el("div", {class: "case-main"},
+        panel("statement-sheet", el("div", {class: "section-heading"}, el("h2", {}, "双方陈述"), tag("案卷原文", "green")),
+          el("div", {class: "party-block plaintiff"}, el("span", {class: "party-label"}, "原告陈述"), text(saved.docket.plaintiff, "speech")),
+          el("div", {class: "party-block defendant"}, el("span", {class: "party-label"}, "被告陈述"), text(saved.docket.defendant, "speech"))),
+        panel("evidence-sheet", el("div", {class: "section-heading"}, el("h2", {}, "案卷材料"),
+          tag(saved.docket.evidence.length + " 份已登记证据"), button("检索案卷证据", showResearch, "secondary compact")),
+          ...evidenceEntries(saved.docket, true),
+          el("details", {class: "upload-drawer"}, el("summary", {}, "＋ 上传新附件（图片 / PDF / CSV / 音视频）"), upload))),
+      el("aside", {}, panel("case-start", el("span", {class: "eyebrow"}, "模拟庭审"), el("h2", {}, "发起一场模拟庭审"),
+        start, savedRuns), practiceNote)),
     ackReviewPanel(saved, preview),
     el("details", {class: "case-tools"}, el("summary", {}, "更多案件操作"), actions(
       button("导出案卷和庭审记录", exportCase),
@@ -493,7 +540,7 @@ function showConfirmation(material, extracted = "") {
   const evidence = docket.evidence.find(item => item.id === material.evidence_code);
   const next = ["", ...docket.evidence.map(item => Number(item.id.slice(1)))].reduce((a, b) => Math.max(a, b), 0) + 1;
   const topicChoices = state.config.groups[docket.kind].map(key => [key, state.config.topics[key].title]);
-  const submit = form("确认并登记", async data => {
+  const submit = form("确认登记为证据", async data => {
     const input = Object.fromEntries(data);
     input.topics = input.topic ? [input.topic] : [];
     delete input.topic;
@@ -523,7 +570,8 @@ function showConfirmation(material, extracted = "") {
     controls.push(button("核对流水金额", () => showCalculation(material, "transfers")),
       button("整理时间线", () => showCalculation(material, "timeline")));
   }
-  screen("form-screen", heading("确认材料", material.filename), panel("paper-form", submit, actions(...controls)));
+  screen("form-screen", heading("登记证据", material.filename, null),
+    panel("paper-form", text("核对材料内容后，为它指定证据编号、提交方与关联争点。登记后可在庭审中被引用。", "muted"), submit, actions(...controls)));
 }
 
 async function waitJob(data) {
@@ -556,24 +604,24 @@ function showResearch() {
   const results = el("div", {"aria-live": "polite"});
   const kind = state.case.docket.kind;
   const topics = state.config.groups[kind].map(key => [key, state.config.topics[key].title]);
-  const local = form("检索本案", async data => {
+  const local = form("检索本案证据", async data => {
     const result = await post(caseUrl() + "/search", Object.fromEntries(data));
-    results.replaceChildren(card(el("h2", {}, "本案证据"),
+    results.replaceChildren(card(el("h2", {}, "本案证据匹配结果"),
       ...result.evidence.map(item => text(item.id + " " + item.name + " · " + item.excerpt)),
       ...result.laws.map(law => text(law.title + " · " + law.summary)),
       !result.evidence.length ? text("未找到相关证据。", "muted") : null));
-  }, label("事实、金额或争点关键词", field("query", "", "text", 300)),
-  label("争点", select("topic", [["", "全部"], ...topics])));
-  const online = form("查公开资料", async data => {
+  }, fieldGroup("事实、金额或争点关键词", field("query", "", "text", 300, "例如：转账、催款、合同约定"), "只在当前案卷内检索"),
+  fieldGroup("限定争点", select("topic", [["", "全部争点"], ...topics]), "不选择时检索全部争点"));
+  const online = form("联网检索公开法律资料", async data => {
     const result = await waitJob({kind: "research", query: data.get("query"), public_query: data.has("public")});
     const hits = items => items.map(item => el("div", {}, link(item.title, item.url), text(item.snippet, "muted")));
     results.replaceChildren(card(el("h2", {}, "支持方向 · 候选结果"), ...hits(result.support)),
       card(el("h2", {}, "反驳方向 · 候选结果"), ...hits(result.against)),
-      text("搜索片段供筛选，请打开原文核对版本和适用性。", "muted"));
+      text("搜索片段仅用于筛选线索，请打开原文核对版本和适用性。", "muted"));
     showNotice("");
-  }, label("可发往外部服务的公开关键词", field("query", "", "text", 110)),
-  label("我确认关键词不含案件中的个人信息", el("input", {name: "public", type: "checkbox"})));
-  const checkDates = form("核对所填日期", async data => {
+  }, fieldGroup("可发往外部服务的公开关键词", field("query", "", "text", 110, "不要填写姓名、金额等隐私信息"), "将发送给已配置的公开检索服务"),
+  checkRow("public", "我确认关键词不含案件中的个人信息", "如未配置联网检索服务，提交后会提示暂不可用。"));
+  const checkDates = form("手工核对施行日期", async data => {
     const result = await post(caseUrl() + "/law-dates", {occurred: data.get("occurred"),
       effective: data.get("effective") || null, ends: data.get("ends") || null});
     results.replaceChildren(card(text(result.status)));
@@ -610,7 +658,7 @@ function showResearch() {
         const checked = (record.checks || []).filter(item => item.url === hit.url).slice(-1)[0];
         return el("div", {class: "research-hit"},
           el("div", {}, link(hit.title, hit.url), text(hit.snippet, "muted")),
-          button("复查可达性", async () => {
+          button("复查链接是否可打开", async () => {
             const result = await post(caseUrl() + "/research/" + record.id + "/check", {url: hit.url});
             showNotice(result.reachable ? "来源可打开 · HTTP " + result.status : "来源当前不可达 · HTTP " + result.status);
             await loadRecords();
@@ -624,11 +672,13 @@ function showResearch() {
   const rag = state.config.rag || {};
   const ragText = (rag.mode === "hybrid" ? "混合检索（关键词 + 向量）" : "关键词检索（BM25）") +
     (rag.law_corpus ? " · 条文语料 " + rag.law_corpus + " 条" : "");
-  screen("form-screen", heading("查找材料和法律依据", state.case.docket.title + " · " + ragText), card(el("h2", {}, "本案资料"), local),
-    card(el("h2", {}, "公开法律资料"), online),
-    card(el("h2", {}, "适用版本"), applicability, versions,
-      el("details", {}, el("summary", {}, "条文另有修正时手工核对"), checkDates)),
-    card(el("h2", {}, "来源存证"), records),
+  screen("form-screen", heading("检索案卷与法律依据", state.case.docket.title + " · " + ragText),
+    panel("paper-note", text("可先在案卷内检索证据，再查公开法律资料并核对条文适用版本。", "muted")),
+    card(el("h2", {}, "一、检索本案证据"), local),
+    card(el("h2", {}, "二、联网检索公开法律资料"), online),
+    card(el("h2", {}, "三、核对法条适用版本"), applicability, versions,
+      el("details", {}, el("summary", {}, "条文另有修正时手工核对日期"), checkDates)),
+    card(el("h2", {}, "四、来源存证"), records),
     results, button("返回案卷", () => openCase(state.case.id)));
 }
 const verdictNames = {
@@ -679,21 +729,28 @@ function ackSummary(finding) {
 const traceIcons = {think: "思", reasoning: "思", tool: "具", code: "码", chart: "图"};
 function traceView(trace) {
   if (!Array.isArray(trace) || !trace.length) return null;
+  const steps = el("div", {class: "trace-steps"}, ...trace.map(step => {
+    const body = [];
+    if (step.tool) {
+      body.push(el("code", {class: "trace-tool"}, step.tool +
+        (step.args && Object.keys(step.args).length ? " " + JSON.stringify(step.args) : "")));
+    }
+    if (step.detail) body.push(el("p", {class: step.kind === "reasoning" ? "trace-reasoning" : "trace-detail"}, step.detail));
+    if ((step.links || []).length) {
+      body.push(el("div", {class: "trace-links"}, ...step.links.map(item => link(item.title, item.url))));
+    }
+    if (step.code) {
+      body.push(el("details", {class: "trace-code"}, el("summary", {}, "查看执行的 Python 脚本"), el("pre", {}, step.code)));
+    }
+    const head = el("div", {class: "trace-head"},
+      el("span", {class: "trace-badge"}, traceIcons[step.kind] || "·"),
+      el("strong", {}, step.title || step.tool || "步骤"),
+      step.status && step.status !== "ok" ?
+        tag(step.status === "skipped" ? "未配置，已跳过" : "调用失败", "amber") : null);
+    return el("div", {class: "trace-step " + (step.kind || "tool")}, head, ...body);
+  }));
   return el("details", {class: "agent-trace"},
-    el("summary", {}, "智能体轨迹 · " + trace.length + " 步（思考 / 工具调用）"),
-    el("div", {class: "trace-steps"}, ...trace.map(step => el("div", {class: "trace-step " + (step.kind || "tool")},
-      el("div", {class: "trace-head"},
-        el("span", {class: "trace-badge"}, traceIcons[step.kind] || "·"),
-        el("strong", {}, step.title || step.tool || "步骤"),
-        step.status && step.status !== "ok" ?
-          tag(step.status === "skipped" ? "未启用 / 跳过" : "调用失败", "amber") : null),
-      step.tool ? el("code", {class: "trace-tool"}, step.tool +
-        (step.args && Object.keys(step.args).length ? " " + JSON.stringify(step.args) : "")) : null,
-      step.detail ? el("p", {class: step.kind === "reasoning" ? "trace-reasoning" : "trace-detail"}, step.detail) : null,
-      (step.links || []).length ? el("div", {class: "trace-links"},
-        ...step.links.map(item => link(item.title, item.url))) : null,
-      step.code ? el("details", {class: "trace-code"}, el("summary", {}, "查看执行的 Python 脚本"),
-        el("pre", {}, step.code)) : null))));
+    el("summary", {}, "查看智能体工作轨迹 · 思考与工具调用（" + trace.length + " 步）"), steps);
 }
 function chartFigure(svg, caption) {
   if (!svg) return null;
@@ -922,23 +979,23 @@ function renderRun(run) {
       el("div", {class: "row"}, el("div", {role: "status", "aria-live": "polite"},
         el("h2", {}, automation.pause ? "正在暂停" : "正在自动模拟"),
         text(automation.pause ? "当前发言保存后暂停。" : role + " · " + run.next.phase, "muted")),
-      automation.pause ? null : button("暂停模拟", () => { automation.pause = true; renderRun(run); }, "secondary"))));
+      automation.pause ? null : button("暂停自动推进", () => { automation.pause = true; renderRun(run); }, "secondary"))));
   } else if (run.next) {
     const input = area("speech", "", 3000);
     const activeSeat = run.active_seat || run.seat;
     const original = activeSeat[0] === "p" ? run.docket.plaintiff : run.docket.defendant;
     const next = run.waiting ?
       form("提交发言", data => submitMove(run, data.get("speech")),
-        label(activeSeat === run.seat ? "你的发言" : roleLabel(activeSeat) + "发言 · 热座接管", input),
+        label(activeSeat === run.seat ? "你的发言" : roleLabel(activeSeat) + " 的发言（由你在本机热座代述）", input), hint("可直接填写，也可先填入案卷中的原陈述再修改。"),
         run.next.action === "statement" ? anchorButton("填入案卷中的陈述", () => {
           input.value = original.slice(0, 3000);
           input.focus();
         }) : null) :
-      button("继续下一轮", () => submitMove(run, ""), "primary");
+      button("让下一位继续发言", () => submitMove(run, ""), "primary");
     sidebar.append(panel("next-step turn", tag(run.waiting ? "轮到你了 · " + roleLabel(activeSeat) : run.next.phase, "green"),
-      el("h2", {}, run.waiting ? "请说明你的情况" : roleLabel(run.next.role) + "发言"),
-      text(run.waiting ? run.next.instruction : "继续查看这个席位的发言。", "muted"), next,
-      anchorButton("自动模拟剩余流程", () => playHearing(run)),
+      el("h2", {}, run.waiting ? "请说明你的情况" : roleLabel(run.next.role) + " 发言"),
+      text(run.waiting ? run.next.instruction : "点击按钮由系统继续推进到下一位发言。", "muted"), next,
+      anchorButton("一键完成剩余庭审", () => playHearing(run)),
       el("p", {class: "run-waiting", "aria-live": "polite", hidden: ""})));
   }
   const inspector = el("aside", {class: "inspector", "aria-label": "案卷材料"});
@@ -981,8 +1038,8 @@ function drawInspector(inspector, run) {
     drawInspector(inspector, run);
   }, "inspector-button" + (state.inspector === key ? " current" : ""));
   const entries = evidenceEntries(run.docket);
-  inspector.replaceChildren(el("div", {class: "inspector-heading"}, el("h2", {}, "案卷")),
-    el("div", {class: "inspector-tabs"}, renderTab("proofs", "材料 " + run.docket.evidence.length), renderTab("statements", "诉辩")),
+  inspector.replaceChildren(el("div", {class: "inspector-heading"}, el("h2", {}, "案卷材料")),
+    el("div", {class: "inspector-tabs"}, renderTab("proofs", "证据 " + run.docket.evidence.length), renderTab("statements", "双方陈述")),
     el("div", {class: "inspector-body"}, ...(state.inspector === "proofs" ? entries.length ? entries :
       [text("本次庭审尚未登记证据。", "muted")] : [
         el("section", {class: "case-side"}, el("h3", {}, "原告"), text(run.docket.plaintiff, "speech")),
