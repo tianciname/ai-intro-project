@@ -10,7 +10,7 @@ from unittest.mock import patch
 from PIL import Image
 from fastapi import HTTPException
 
-from court.live import Move, Room, Start, schedule, advance, close, start, test_provider as check_provider
+from court.live import Move, Room, Start, schedule, advance, close, start, local_turn, test_provider as check_provider
 from court.provider import Provider, ProviderError, context_for, endpoint
 from court.schemas import Docket, Evidence
 from court.server import EXAMPLES, PUBLIC, ROOT, configuration
@@ -89,6 +89,81 @@ class Interactive(unittest.TestCase):
         with self.assertRaises(HTTPException) as error:
             advance(state["id"], Move(revision=0))
         self.assertEqual(error.exception.status_code, 404)
+
+    def test_judge_duties_persona_and_review_context(self):
+        from court.provider import PERSONAS
+
+        self.assertIn("中立的模拟审判长", PERSONAS["judge"])
+        self.assertIn("不代替任何一方举证", PERSONAS["judge"])
+        case = EXAMPLES[0]
+        report = simulate(case)
+        for action in ("open", "ask", "review"):
+            step = next(s for s in schedule(1) if s["role"] == "judge" and s["action"] == action)
+            summary = context_for(case, step, [], report)["证据复核摘要"]
+            self.assertTrue(summary)
+            self.assertTrue(all(set(x) == {"争点", "状态", "依据"} for x in summary))
+
+    def test_local_judge_review_lists_unresolved_issues(self):
+        room = Room(EXAMPLES[0], "court", schedule(1))
+        next_auto(room)
+        review = next(e for e in reversed(room.events)
+                      if e["role"] == "judge" and e["phase"] == "归纳与评议")
+        self.assertIn("尚待核实的争点", review["content"])
+        self.assertIn("已还款", review["content"])
+        opening = next(e for e in room.events if e["role"] == "judge")
+        self.assertIn("不代替任何一方举证", opening["content"])
+
+    def test_local_plaintiff_lawyer_picks_matching_checked_evidence(self):
+        case = Docket(
+            title="借款合意测试",
+            plaintiff="原告主张被告借款，并以借条为证。",
+            defendant="被告辩称双方不存在借款合意。",
+            evidence=[
+                Evidence(id="E01", side="p", name="待核草稿", text="草稿提到借款。",
+                         topics=["agreement"], status="pending"),
+                Evidence(id="E02", side="p", name="借条原件", text="借条载明被告向原告借款五万元。",
+                         topics=["agreement"], status="checked"),
+            ],
+        )
+        report = simulate(case)
+        history = [
+            {"seq": 1, "role": "judge", "phase": "开庭", "topic": None, "origin": "local",
+             "content": "现在开庭。", "refs": [], "laws": [], "reply": None},
+            {"seq": 2, "role": "d_lawyer", "phase": "第 1 轮辩论", "topic": "agreement", "origin": "human",
+             "content": "原告应就借贷合意举证。", "refs": [], "laws": [], "reply": None},
+        ]
+        step = {"role": "p_lawyer", "phase": "第 1 轮辩论", "action": "debate", "instruction": "举证"}
+        msg = local_turn(case, step, history, report)
+        self.assertIn("E02", msg["content"])
+        self.assertIn("借条原件", msg["content"])
+        self.assertNotIn("E01", msg["content"])
+        self.assertIn("该材料用于证明借款合意", msg["content"])
+
+        # 质证被告的“已还款”抗辩时，优先引用我方反驳方向的材料而非支持方向材料
+        repay = Docket(
+            title="还款抗辩测试",
+            plaintiff="原告要求被告归还借款。",
+            defendant="被告主张已经还清。",
+            evidence=[
+                Evidence(id="E01", side="p", name="情况说明", text="说明往来背景。",
+                         topics=["repaid"], direction="support", status="checked"),
+                Evidence(id="E02", side="p", name="货款对账单", text="对账记录显示该笔款项为货款。",
+                         topics=["repaid"], direction="against", status="pending"),
+            ],
+        )
+        history[1] = {"seq": 2, "role": "d_lawyer", "phase": "第 1 轮辩论", "topic": "repaid", "origin": "human",
+                      "content": "被告已经还款，不应再支付。", "refs": [], "laws": [], "reply": None}
+        msg = local_turn(repay, step, history, simulate(repay))
+        self.assertIn("E02", msg["content"])
+        self.assertIn("货款对账单", msg["content"])
+        self.assertNotIn("E01", msg["content"])
+
+    def test_plaintiff_lawyer_persona_states_duties(self):
+        from court.provider import PERSONAS
+
+        persona = PERSONAS["p_lawyer"]
+        for phrase in ("原告律师", "举证责任", "不虚构", "不代替原告", "代理意见"):
+            self.assertIn(phrase, persona)
 
 
 class PublicMaterials(unittest.TestCase):
