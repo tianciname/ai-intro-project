@@ -870,7 +870,7 @@ button.inspector-button.current { box-shadow: 0 2px 8px rgba(30, 42, 90, .1); }
 .chat-title h1 { margin: 0; font-family: inherit; font-size: 18px; font-weight: 760; letter-spacing: 0; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 38vw; }
 .chat-title > .quiet { flex: none; min-height: 30px; padding: 0 4px; font-size: 13px; font-weight: 600; }
 .chat-meta { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
-.chat-tools { display: flex; align-items: center; gap: 8px; flex: none; }
+.chat-tools { display: flex; align-items: center; gap: 8px; flex: none; min-width: 0; }
 .chat-tools button { min-height: 36px; padding: .35rem .85rem; font-size: .84rem; }
 .mobile-conversation-select { display: none; width: auto; min-height: 36px; max-width: 190px; margin: 0; padding: .3rem .5rem; font-size: .82rem; }
 
@@ -1144,3 +1144,25 @@ button.inspector-button.current { box-shadow: 0 2px 8px rgba(30, 42, 90, .1); }
 .law-result { display: grid; gap: 2px; padding: 8px 9px; border: 1px solid #e3e9f5; border-radius: 9px; background: #fafbff; }
 .law-result strong { font-size: .8rem; }
 .law-result p { margin: 0; font-size: .76rem; line-height: 1.55; }
+
+/* 会话改名与分支来源对照 */
+.branch-origin { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid #dce3fb; border-radius: 14px; background: linear-gradient(135deg, #f5f7ff, #eef2ff); }
+.branch-origin-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.branch-origin-head strong { font-size: .9rem; color: #29356d; }
+.branch-origin-head p { flex-basis: 100%; margin: 0; font-size: .8rem; line-height: 1.6; }
+.branch-badge { padding: 2px 9px; border-radius: 999px; background: #4656d8; color: #fff; font-size: .72rem; font-weight: 650; }
+.branch-origin-actions { display: flex; justify-content: flex-end; }
+.branch-diff { padding: 6px 10px; border-radius: 10px; background: rgba(255, 255, 255, .78); }
+.branch-diff summary { cursor: pointer; color: #4350a8; font-size: .8rem; font-weight: 600; }
+.branch-diff-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
+.branch-diff-grid h4 { margin: 0 0 3px; color: #6c7898; font-size: .75rem; }
+.branch-diff-grid .speech { margin: 0; padding: 8px 10px; border-radius: 8px; background: #fff; font-size: .82rem; line-height: 1.65; }
+.branch-diff-grid > div:first-child .speech { border-left: 3px solid #c6cce0; color: #6f7890; }
+.branch-diff-grid > div:last-child .speech { border-left: 3px solid #4d5edb; }
+.conversation-item.renamed .conversation-copy strong { color: #f2f4ff; }
+.conversation-item.renamed .conversation-copy strong::before { content: "✎ "; color: #96a4ff; font-size: .72rem; }
+@media (max-width: 600px) {
+  .branch-diff-grid { grid-template-columns: 1fr; }
+  .chat-tools { flex-wrap: wrap; width: 100%; }
+  .chat-tools .mobile-conversation-select { flex: 1 1 100%; width: 100%; min-width: 0; max-width: 100%; }
+}

@@ -185,6 +185,23 @@ function branchLabel(change) {
   if (change.mode === "exclude_evidence") return "排除材料";
   return "新分支";
 }
+function orderedRuns(runs = state.case?.runs || []) {
+  return [...runs].sort((a, b) => String(a.created_at || "").localeCompare(String(b.created_at || "")));
+}
+function runNumberMap(runs) {
+  return new Map(orderedRuns(runs).map((item, index) => [item.id, index + 1]));
+}
+function runDisplayName(item, number) {
+  const custom = String(item?.title || "").trim();
+  return custom || ("对话 " + (number || ""));
+}
+function runOriginText(item, runs = state.case?.runs || []) {
+  if (!item?.parent_id) return "";
+  const numbers = runNumberMap(runs);
+  const parent = (runs || []).find(run => run.id === item.parent_id);
+  const parentName = parent ? runDisplayName(parent, numbers.get(parent.id)) : "原对话";
+  return "源自「" + parentName + "」· " + branchLabel(item.change);
+}
 
 function navigation() {
   if (!state.user) {
@@ -746,6 +763,41 @@ function stageSummaryView(run) {
         ...paragraphs(humanizeText(item.summary, run.docket)).map(part => text(part, "speech")));
     }));
 }
+function branchOriginView(run) {
+  const change = run.change || {};
+  const runs = state.case?.runs || [];
+  const numbers = runNumberMap(runs);
+  const parent = runs.find(item => item.id === run.parent_id);
+  const parentName = parent ? runDisplayName(parent, numbers.get(parent.id)) : "原对话";
+  const rewritten = change.mode === "rewrite";
+  const role = change.role ? roleLabel(change.role) : "角色";
+  const phase = change.phase || "发言";
+  const source = humanizeText(change.source_excerpt || "", run.docket);
+  const revised = humanizeText(change.value || "", run.docket);
+  const actionsBar = el("div", {class: "branch-origin-actions"},
+    parent ? button("打开原对话第 " + (change.event_seq || "") + " 条", () => openParentMoment(run), "quiet compact") : null);
+  return el("section", {class: "branch-origin"},
+    el("div", {class: "branch-origin-head"},
+      el("span", {class: "branch-badge"}, rewritten ? "修改发言分支" : "重新庭审分支"),
+      el("strong", {}, "源自「" + parentName + "」"),
+      text((rewritten ? "改写了" + role + "「" + phase + "」的发言" : "从" + role + "「" + phase + "」分出") +
+        "；原对话保持不变，这里从该节点继续往下模拟。", "muted")),
+    rewritten && (source || revised) ? el("details", {class: "branch-diff"},
+      el("summary", {}, "查看原发言与修改后的对照"),
+      el("div", {class: "branch-diff-grid"},
+        el("div", {}, el("h4", {}, "原发言"), text(source || "（原发言为空）", "speech")),
+        el("div", {}, el("h4", {}, "修改后"), text(revised || "（修改后为空）", "speech")))) : null,
+    actionsBar);
+}
+async function openParentMoment(run) {
+  const seq = run.change?.event_seq;
+  if (!run.parent_id) return;
+  const parent = await api(caseUrl() + "/runs/" + run.parent_id);
+  state.automation = null;
+  renderRun(parent);
+  showNotice("已回到原对话" + (seq ? "，并定位到第 " + seq + " 条发言。" : "。"));
+  if (seq) window.setTimeout(() => jumpTo(document.getElementById("turn-" + seq)), 120);
+}
 function renderSystemMessage(event, run) {
   return el("div", {class: "system-line", id: "turn-" + event.seq},
     text(humanizeText(event.content, run.docket), "system-text"));
@@ -801,8 +853,10 @@ function renderMessageActions(event, run, node) {
   if (!node || (!node.can_rewrite && !node.can_continue)) return null;
   const wrap = el("div", {class: "msg-actions"});
   if (node.can_rewrite) {
-    const rewrite = button("改写这条", () => openRewriteDialog(run, event, node), "quiet compact");
-    rewrite.title = "用你的版本替换这条发言，并创建一段新分支对话";
+    const own = event.origin === "human";
+    const rewrite = button(own ? "修改我的发言" : "改写这条", () => openRewriteDialog(run, event, node), "quiet compact");
+    rewrite.title = own ? "重新修改这条发言，创建新分支并从该节点继续后续模拟，原对话保持不变"
+      : "用你的版本替换这条发言，并创建一段新分支对话、继续后续模拟";
     wrap.append(rewrite);
   }
   if (node.can_continue) {
@@ -981,6 +1035,7 @@ function renderRun(run) {
   const mainEl = el("section", {class: "chat-main"});
   const scroll = el("div", {class: "chat-scroll", id: "chat-scroll"});
   const thread = el("section", {class: "chat-thread", "aria-label": "对话记录"});
+  if (run.parent_id) thread.append(branchOriginView(run));
   if (run.summaries) thread.append(stageSummaryView(run));
   const nodes = new Map((run.nodes || []).map(node => [node.seq, node]));
   let lastPhase;
@@ -1013,22 +1068,24 @@ function renderRun(run) {
 }
 function buildChatHeader(run) {
   const seats = mySeats(run);
-  const conversationName = run.parent_id ? branchLabel(run.change) : "主对话";
+  const ordered = orderedRuns();
+  const numbers = runNumberMap(ordered);
+  const number = numbers.get(run.id);
+  const customTitle = String(run.title || "").trim();
+  const conversationName = customTitle || (run.parent_id ? branchLabel(run.change) : "");
   const info = el("div", {class: "chat-title"},
     anchorButton("‹ 我的案件", listCases),
     el("div", {},
       el("h1", {}, run.docket.title),
       el("div", {class: "chat-meta"},
         tag(kindNames[run.docket.kind] || "民事争议", "green"),
-        tag(conversationName),
+        number ? tag("对话 " + number, "model") : null,
+        conversationName ? tag(conversationName) : null,
         tag(seats.length ? seatsText(seats) : "全部由 AI 演绎", seats.length ? "" : "model"),
         run.result ? tag("已结束") : tag("进行中" + (run.debated ? " · 已辩论 " + run.debated + " 轮" : ""), "amber"))));
-  const orderedRuns = [...(state.case.runs || [])].sort((a, b) =>
-    String(a.created_at || "").localeCompare(String(b.created_at || "")));
-  const runNumbers = new Map(orderedRuns.map((item, index) => [item.id, index + 1]));
   const selectNode = el("select", {class: "mobile-conversation-select", "aria-label": "切换对话"},
-    ...orderedRuns.slice().reverse().map(item => el("option", {value: item.id},
-      "对话 " + (runNumbers.get(item.id) || "") + (item.parent_id ? " · " + branchLabel(item.change) : "") +
+    ...ordered.slice().reverse().map(item => el("option", {value: item.id},
+      runDisplayName(item, numbers.get(item.id)) + (item.parent_id ? " · " + runOriginText(item, ordered) : "") +
       (item.completed ? " · 已结束" : " · 进行中"))));
   selectNode.value = run.id;
   selectNode.addEventListener("change", handler(async () => {
@@ -1038,6 +1095,7 @@ function buildChatHeader(run) {
   }));
   const tools = el("div", {class: "chat-tools"},
     selectNode,
+    button("重命名", () => openRenameDialog(run), "quiet rename-trigger"),
     button("＋ 新对话", openNewConversationDialog, "primary"),
     button("案卷材料", toggleSidebar, "secondary"));
   return el("header", {class: "chat-header"}, info, tools);
@@ -1103,8 +1161,7 @@ async function refreshCase() {
 }
 function drawConversationRail() {
   if (!state.case) { stages.replaceChildren(); return; }
-  const runs = [...(state.case.runs || [])].sort((a, b) =>
-    String(a.created_at || "").localeCompare(String(b.created_at || "")));
+  const runs = orderedRuns();
   if (!runs.length) {
     stages.replaceChildren(el("p", {}, "本案对话"), el("p", {class: "rail-empty"}, "还没有对话"));
     return;
@@ -1123,14 +1180,19 @@ function drawConversationRail() {
   const order = new Map(runs.map((item, index) => [item.id, index + 1]));
   const walk = (item, depth, rootIndex) => {
     const number = order.get(item.id) || rootIndex;
-    const labelText = "对话 " + number;
+    const custom = String(item.title || "").trim();
+    const labelText = runDisplayName(item, number);
     const stateText = item.completed ? "已结束" : "进行中";
-    const sub = item.parent_id ? branchLabel(item.change) + " · " + stateText :
-      seatsText(Array.isArray(item.seats) ? item.seats : (item.seat && item.seat !== "court" ? [item.seat] : []));
+    const seats = Array.isArray(item.seats) ? item.seats : (item.seat && item.seat !== "court" ? [item.seat] : []);
+    const sub = item.parent_id ?
+      runOriginText(item, runs) + " · " + stateText :
+      (custom ? "对话 " + number + " · " + seatsText(seats) : seatsText(seats));
+    const fullTitle = labelText + " · " + sub;
     const row = el("button", {
       type: "button",
-      class: "conversation-item depth-" + Math.min(depth, 4) + (state.run?.id === item.id ? " active" : ""),
-      title: labelText + " · " + sub,
+      class: "conversation-item depth-" + Math.min(depth, 4) + (state.run?.id === item.id ? " active" : "") +
+        (custom ? " renamed" : ""),
+      title: fullTitle,
     }, el("span", {class: "conversation-dot " + (item.completed ? "done" : "live")}),
       el("span", {class: "conversation-copy"}, el("strong", {}, labelText), el("small", {}, sub)));
     row.addEventListener("click", handler(async () => {
@@ -1370,25 +1432,57 @@ function openNewConversationDialog() {
   document.body.append(dialog);
   dialog.showModal();
 }
+function openRenameDialog(run) {
+  const numbers = runNumberMap(state.case.runs || []);
+  const number = numbers.get(run.id);
+  const defaultName = "对话 " + (number || "");
+  const input = field("title", run.title || "", "text", 60, "留空则使用默认名称：" + defaultName);
+  const dialog = el("dialog", {class: "app-dialog"});
+  const submit = form("保存名称", async data => {
+    const title = String(data.get("title") || "").trim();
+    const saved = await api(caseUrl() + "/runs/" + run.id, {method: "PATCH", data: {title}});
+    dialog.close();
+    await refreshCase();
+    state.automation = null;
+    renderRun(saved);
+    showNotice(title ? "会话名称已改为「" + title + "」。" : "已恢复默认会话名称「" + defaultName + "」。");
+  }, label("会话名称", input), hint("最多 60 个字符，例如「本金争议线」「现金还款反证线」。改名只影响这段对话，不会改变原对话或其他分支。"));
+  dialog.append(el("div", {class: "dialog-card"},
+    el("h2", {}, "修改会话名称"),
+    text("给这段对话起一个容易辨认的名称，分支关系、发言记录和原对话都会保留。", "muted"),
+    submit,
+    actions(run.title ? anchorButton("恢复默认名称", () => { input.value = ""; input.focus(); }) : null,
+      anchorButton("取消", () => dialog.close()))));
+  dialog.addEventListener("click", e => { if (e.target === dialog) dialog.close(); });
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  input.focus();
+  input.select();
+}
 function openRewriteDialog(run, event, node) {
   const original = humanizeText(event.content, run.docket);
+  const own = event.origin === "human";
+  const role = roleLabel(event.role);
   const input = area("value", original, 3000);
   const dialog = el("dialog", {class: "app-dialog"});
-  const submit = form("创建分支并继续", async data => {
+  const submit = form(own ? "保存修改并创建新分支" : "创建分支并继续", async data => {
     const value = String(data.get("value") || "").trim();
-    if (!value) throw new Error("请填写改写后的发言。");
+    if (!value) throw new Error("请填写修改后的发言。");
     const updated = await post(caseUrl() + "/runs/" + run.id + "/branch",
       {event_seq: event.seq, mode: "rewrite", value});
     dialog.close();
     await refreshCase();
     state.automation = null;
     renderRun(updated);
-    showNotice("已改写这条发言，并创建了一段新分支对话。");
+    const numbers = runNumberMap(state.case.runs || []);
+    const branchName = runDisplayName(updated, numbers.get(updated.id));
+    showNotice("已修改发言并创建新分支「" + branchName + "」，原对话保持不变。");
     if (updated.next && !updated.result && !updated.waiting) await playHearing(updated, true);
-  }, label("改写后的发言（以「" + roleLabel(event.role) + "」的身份说出）", input));
+  }, label((own ? "修改后的发言" : "改写后的发言") + "（以「" + role + "」的身份说出）", input));
   dialog.append(el("div", {class: "dialog-card wide-dialog"},
-    el("h2", {}, "改写这条发言"),
-    text("会保留这条之前的全部对话记录，用你的版本替换这条发言，并创建一段新分支对话；后面的发言由 AI 接着演绎。", "muted"),
+    el("h2", {}, own ? "修改我的发言，创建新分支" : "改写这条发言，创建新分支"),
+    text("会完整保留这条之前的对话记录，原对话保持不变；保存后在新分支里用你的版本替换这条发言，并从下一轮开始自动继续后续模拟。遇到你扮演的角色时会停下来等你。", "muted"),
     submit,
     actions(anchorButton("取消", () => dialog.close()))));
   dialog.addEventListener("click", e => { if (e.target === dialog) dialog.close(); });
@@ -1396,6 +1490,7 @@ function openRewriteDialog(run, event, node) {
   document.body.append(dialog);
   dialog.showModal();
   input.focus();
+  input.select();
 }
 async function branchFromEvent(run, event, node) {
   const child = await post(caseUrl() + "/runs/" + run.id + "/branch",

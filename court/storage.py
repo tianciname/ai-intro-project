@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS court_runs (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS court_runs_case ON court_runs (case_id, created_at DESC);
+ALTER TABLE court_runs ADD COLUMN IF NOT EXISTS title TEXT;
 CREATE TABLE IF NOT EXISTS court_checkpoints (
     run_id TEXT NOT NULL REFERENCES court_runs(id) ON DELETE CASCADE,
     revision INT NOT NULL,

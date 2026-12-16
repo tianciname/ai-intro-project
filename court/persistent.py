@@ -75,6 +75,10 @@ class BranchRun(Input):
     value: str = Field(default="", max_length=3000)
 
 
+class RenameRun(Input):
+    title: str = Field(default="", max_length=60)
+
+
 def model_id(use_model):
     if not use_model:
         raise HTTPException(422, "正式庭审必须使用 DeepSeek 或已配置的自研模型。")
@@ -185,6 +189,7 @@ def node_map(db, run_id, events):
 def dry_view(room, run, db=None):
     data = {
         **room.view(), "model_id": run["model_id"], "parent_id": run["parent_id"],
+        "title": run.get("title"),
         "fork_revision": run["fork_revision"], "change": run["change"],
     }
     if db is not None:
@@ -235,6 +240,22 @@ def read_run(case_id: str, run_id: str, user=Depends(current_user)):
         run = require_run(db, case_id, run_id)
         current = get_snapshot(db, run_id, run["current_revision"])
         return dry_view(restore(run_id, current), run, db)
+
+
+@router.patch("/{run_id}")
+def rename_run(case_id: str, run_id: str, data: RenameRun, user=Depends(current_user)):
+    """只修改这段对话的显示名称；留空表示恢复默认的「对话 N」。"""
+    title = data.title.strip() or None
+    if title and len(title) > 60:
+        raise HTTPException(422, "会话名称不能超过 60 个字符。")
+    with database() as db:
+        require_case(db, case_id, user["id"], lock=True)
+        require_run(db, case_id, run_id)
+        updated = db.execute("""
+            UPDATE court_runs SET title=%s WHERE id=%s AND case_id=%s RETURNING *
+        """, (title, run_id, case_id)).fetchone()
+        current = get_snapshot(db, run_id, updated["current_revision"])
+        return dry_view(restore(run_id, current), updated, db)
 
 
 @router.post("/{run_id}/verdict")

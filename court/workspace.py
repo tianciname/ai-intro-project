@@ -163,7 +163,7 @@ def get_case(case_id: str, user=Depends(current_user)):
             WHERE case_id=%s ORDER BY filename,id
         """, (case_id,)).fetchall()
         runs = db.execute("""
-            SELECT r.id,r.parent_id,r.fork_revision,r.change,r.current_revision,r.model_id,r.created_at,
+            SELECT r.id,r.parent_id,r.fork_revision,r.change,r.current_revision,r.model_id,r.created_at,r.title,
                    (c.snapshot->>'result' IS NOT NULL) AS completed,
                    c.snapshot->'seats' AS seats, c.snapshot->>'seat' AS seat,
                    jsonb_array_length(c.snapshot->'events') AS events,
