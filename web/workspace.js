@@ -277,17 +277,22 @@ async function listCases() {
         [text("还没有案卷。可以新建案件，或从下方体验案例开始。", "empty-state")]))),
     el("section", {class: "practice-section", "aria-label": "体验案例"},
       el("div", {class: "section-heading"}, el("h2", {}, "体验案例"), text("内置案卷和材料，创建后选择角色就能开始一段对话。", "muted")),
-      el("div", {class: "practice-grid"}, ...templates.map((item, index) => panel("practice-card" + (item.featured ? " featured" : ""),
+      el("div", {class: "practice-grid"}, ...templates.map((item, index) => {
+        const owned = cases.find(saved => saved.practice_key === item.key);
+        return panel("practice-card" + (item.featured ? " featured" : ""),
         el("div", {class: "practice-top"}, el("span", {class: "practice-index"}, String(index + 1).padStart(2, "0")),
-          tag(item.label, "green"), item.featured ? tag("全功能演示", "amber") : null,
+          tag(item.label, "green"), owned ? tag("已在「我的案件」", "green") :
+            item.featured ? tag("全功能演示", "amber") : null,
           el("span", {class: "meta"}, "主要立场：" + sideName(item.seat))),
         el("h3", {}, item.question), text(item.summary, "muted"),
         item.features?.length ? el("div", {class: "practice-features"}, ...item.features.map(name => tag(name))) : null,
-        button(item.featured ? "创建并开始全功能模拟" : "创建此案卷", async () => {
+        button(owned ? (owned.runs ? "继续我的" + item.label : "进入我的" + item.label) :
+          (item.featured ? "创建并开始全功能模拟" : "创建此案卷"), async () => {
           const result = await post("/api/cases/practice/" + item.key);
           await openCase(result.id);
           if (!state.run && state.case?.practice) openNewConversationDialog();
-        }, item.featured ? "primary" : "secondary"))))));
+        }, owned ? "secondary" : item.featured ? "primary" : "secondary"));
+      }))));
 }
 function showCaseForm(saved = null) {
   const docket = saved?.docket || {};
@@ -1168,12 +1173,10 @@ function drawSidebar(aside) {
     drawSidebar(aside);
   }, "inspector-button" + (state.sideTab === key ? " current" : ""));
   const tabs = el("div", {class: "sidebar-tabs"},
-    tab("proofs", "材料（" + docket.evidence.length + "）"), tab("statements", "陈述与案件"));
+    tab("proofs", "材料（" + docket.evidence.length + "）"), tab("statements", "陈述与案件"), tab("laws", "法条检索"));
   const body = el("div", {class: "sidebar-body"});
-  if (state.sideTab === "statements") {
+  if (state.sideTab === "laws") {
     body.append(
-      el("section", {class: "case-side"}, el("h3", {}, "原告陈述"), text(docket.plaintiff || "", "speech")),
-      el("section", {class: "case-side"}, el("h3", {}, "被告陈述"), text(docket.defendant || "", "speech")),
       el("section", {class: "case-side law-search-panel"},
         el("h3", {}, "法条检索"),
         text("根据双方陈述检索本案相关法条、对方可能援引的规定和类案要旨。", "muted"),
@@ -1201,7 +1204,11 @@ function drawSidebar(aside) {
           body.querySelector(".law-results").replaceChildren(...(blocks.length ? blocks :
             [text("没有检索到符合条件的法条，请补充陈述后再试。", "muted")]));
         }, "secondary"),
-        el("div", {class: "law-results"})),
+        el("div", {class: "law-results"})));
+  } else if (state.sideTab === "statements") {
+    body.append(
+      el("section", {class: "case-side"}, el("h3", {}, "原告陈述"), text(docket.plaintiff || "", "speech")),
+      el("section", {class: "case-side"}, el("h3", {}, "被告陈述"), text(docket.defendant || "", "speech")),
       button("编辑案件信息", () => showCaseForm(state.case), "secondary"),
       el("section", {class: "ack-slot"},
         button("检查疑似自认", async () => {
