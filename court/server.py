@@ -13,9 +13,9 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import model, ocr
-from .hearing import PHASES, ROLES, simulate
+from .hearing import PHASES, ROLES, counterfactual, simulate
 from .law import LAWS, catalog
-from .rag import get_case_retriever, get_law_retriever
+from .rag import get_case_retriever, get_law_retriever, verify_temporal_validity
 from .schemas import Docket, Input
 from .live import router
 
@@ -89,6 +89,8 @@ class RagQuery(Input):
     query: str = Field(min_length=1, max_length=600)
     kind: Literal["loan", "general", "copyright"] = "general"
     top_k: int = Field(default=5, ge=1, le=12)
+    case_date: str = Field(default="", max_length=20)
+    adversarial: bool = True
     exclude_case_id: str = Field(default="", max_length=40)
 
 
@@ -96,16 +98,26 @@ class RagQuery(Input):
 def rag_search(req: RagQuery):
     law_ret = get_law_retriever()
     case_ret = get_case_retriever()
+    raw_laws = law_ret.search(req.query, kind=req.kind, top_k=req.top_k)
+    raw_counters = law_ret.search_adversarial(req.query, raw_laws, kind=req.kind, top_k=3) if req.adversarial else []
     laws = [
         {"code": h.doc_id, "title": h.meta["title"], "number": h.meta["number"],
-         "summary": h.meta["summary"], "score": h.score}
-        for h in law_ret.search(req.query, kind=req.kind, top_k=req.top_k)
+         "authority_level": h.meta.get("authority_level", ""), "summary": h.meta["summary"],
+         "score": h.score, **verify_temporal_validity(h.meta, req.case_date)}
+        for h in raw_laws
+    ]
+    counter_laws = [
+        {"code": h.doc_id, "title": h.meta["title"], "number": h.meta["number"],
+         "authority_level": h.meta.get("authority_level", ""), "summary": h.meta["summary"],
+         "counter_reason": h.meta.get("counter_reason", ""), "score": h.score,
+         **verify_temporal_validity(h.meta, req.case_date)}
+        for h in raw_counters
     ]
     cases = [
         {"id": h.doc_id, "title": h.meta["title"], "rule": h.meta["rule"], "score": h.score}
         for h in case_ret.search(req.query, kind=req.kind, exclude_case_id=req.exclude_case_id, top_k=3)
     ]
-    return {"mode": law_ret.index.mode, "laws": laws, "cases": cases}
+    return {"mode": law_ret.index.mode, "case_date": req.case_date, "laws": laws, "counter_laws": counter_laws, "cases": cases}
 
 
 @app.post("/api/validate")
@@ -116,6 +128,21 @@ def validate_draft(draft: Draft):
 @app.post("/api/hearing")
 def hearing(case: Docket):
     return simulate(case)
+
+
+class CounterfactualReq(Input):
+    docket: Docket
+    target_id: str = Field(pattern=r"^E[0-9]{2,4}$")
+    action: Literal["remove", "set_status", "flip_direction"]
+    new_status: Literal["", "pending", "checked", "disputed"] = ""
+
+
+@app.post("/api/counterfactual")
+def run_counterfactual(req: CounterfactualReq):
+    try:
+        return counterfactual(req.docket, req.target_id, req.action, req.new_status)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 @app.post("/api/replay/{key}")

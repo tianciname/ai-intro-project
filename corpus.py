@@ -164,6 +164,98 @@ def evaluate_rag(top_k: int = 5) -> dict:
     }
 
 
+
+def _run_offline_room(case, case_id: str, rounds: int, rag: bool, early_stop: bool, swap_order: bool) -> dict:
+    from court.live import Move, Room, schedule
+    room = Room(
+        case, "court", schedule(rounds, swap_order=swap_order),
+        rag_enabled=rag, early_stop=early_stop, case_id=case_id,
+    )
+    while room.final is None:
+        room.advance(Move(revision=room.index))
+    return room.final
+
+
+def evaluate_ablation(rounds: int = 3) -> dict:
+    """偏差与消融实验：评估先后手交换一致性、RAG 双路检索覆盖度与早停收敛效率。"""
+    from court.schemas import Docket
+    from court.server import PUBLIC
+
+    cases_summary = []
+    order_headline_same = 0
+    order_states_same = 0
+    early_stop_triggered = 0
+    early_stop_consistent = 0
+    saved_events_total = 0
+    rag_laws_total = 0
+    rag_counter_total = 0
+    rag_temporal_warns = 0
+
+    for key, record in PUBLIC.items():
+        case = Docket.model_validate(record["docket"]).model_copy(update={"use_model": False})
+        base = _run_offline_room(case, key, rounds=rounds, rag=True, early_stop=False, swap_order=False)
+        swapped = _run_offline_room(case, key, rounds=rounds, rag=True, early_stop=False, swap_order=True)
+        no_rag = _run_offline_room(case, key, rounds=rounds, rag=False, early_stop=False, swap_order=False)
+        fast = _run_offline_room(case, key, rounds=rounds, rag=True, early_stop=True, swap_order=False)
+
+        base_states = {f["key"]: f["state"] for f in base["findings"]}
+        swap_states = {f["key"]: f["state"] for f in swapped["findings"]}
+        fast_states = {f["key"]: f["state"] for f in fast["findings"]}
+
+        h_same = base["headline"] == swapped["headline"]
+        s_same = base_states == swap_states
+        es_same = base["headline"] == fast["headline"] and base_states == fast_states
+        if h_same:
+            order_headline_same += 1
+        if s_same:
+            order_states_same += 1
+        if fast["converged"]:
+            early_stop_triggered += 1
+        if es_same:
+            early_stop_consistent += 1
+
+        saved_events = max(0, len(base["events"]) - len(fast["events"]))
+        saved_events_total += saved_events
+
+        traces = [e["retrieved"] for e in base["events"] if e.get("retrieved")]
+        no_rag_traces = [e["retrieved"] for e in no_rag["events"] if e.get("retrieved")]
+        law_hits = sum(len(t.get("laws", [])) for t in traces)
+        counter_hits = sum(len(t.get("counter_laws", [])) for t in traces)
+        temp_warns = sum(len(t.get("temporal_warnings", [])) for t in traces)
+        rag_laws_total += law_hits
+        rag_counter_total += counter_hits
+        rag_temporal_warns += temp_warns
+
+        cases_summary.append({
+            "id": key,
+            "order_consistent": h_same and s_same,
+            "early_stop_converged": bool(fast["converged"]),
+            "early_stop_consistent": es_same,
+            "events_full": len(base["events"]),
+            "events_early_stop": len(fast["events"]),
+            "events_saved": saved_events,
+            "rag_trace_turns": len(traces),
+            "no_rag_trace_turns": len(no_rag_traces),
+            "rag_law_hits": law_hits,
+            "rag_counter_hits": counter_hits,
+            "temporal_warnings": temp_warns,
+        })
+
+    n = max(1, len(cases_summary))
+    return {
+        "total_cases": len(cases_summary),
+        "rounds": rounds,
+        "order_swap_headline_consistency": round(order_headline_same / n, 4),
+        "order_swap_state_consistency": round(order_states_same / n, 4),
+        "early_stop_rate": round(early_stop_triggered / n, 4),
+        "early_stop_consistency": round(early_stop_consistent / n, 4),
+        "avg_events_saved": round(saved_events_total / n, 2),
+        "avg_rag_law_hits": round(rag_laws_total / n, 2),
+        "avg_rag_counter_hits": round(rag_counter_total / n, 2),
+        "total_temporal_warnings": rag_temporal_warns,
+        "cases": cases_summary,
+    }
+
 def main():
     parser = argparse.ArgumentParser(description="听讼 · 案例整理和回测")
     args = parser.add_mutually_exclusive_group(required=True)
@@ -171,6 +263,7 @@ def main():
     args.add_argument("--url", help="单篇公开法院文章，先检查站点规则")
     args.add_argument("--evaluate", action="store_true", help="只运行已人工整理的样本")
     args.add_argument("--evaluate-rag", action="store_true", help="评估法条 RAG 检索 Recall@5 与 MRR")
+    args.add_argument("--evaluate-ablation", action="store_true", help="运行先后手交换、RAG 开关与早停收敛消融评测")
     cmd = parser.parse_args()
     if cmd.evaluate:
         from court.server import PUBLIC, replay
@@ -185,6 +278,16 @@ def main():
         for d in res["details"]:
             mark = f"命中 #{d['rank']}" if d["rank"] else "未命中"
             print(f"  [{d['kind']}] {mark} | 期望 {d['expected']} | 召回 {d['top']} | {d['query']}")
+        return
+    if cmd.evaluate_ablation:
+        res = evaluate_ablation(rounds=3)
+        print(f"消融评测（{res['total_cases']} 案，{res['rounds']} 轮辩论）")
+        print(f"  先后手交换一致率: 主意见 {res['order_swap_headline_consistency']:.2%} | 争点状态 {res['order_swap_state_consistency']:.2%}")
+        print(f"  早停收敛统计: 触发率 {res['early_stop_rate']:.2%} | 结论一致率 {res['early_stop_consistency']:.2%} | 案均节省事件 {res['avg_events_saved']} 条")
+        print(f"  RAG 双路检索: 案均支持法条 {res['avg_rag_law_hits']} 条 | 案均对抗反驳法条 {res['avg_rag_counter_hits']} 条 | 时间效力提醒 {res['total_temporal_warnings']} 次")
+        for c in res["cases"]:
+            es_tag = f"早停省{c['events_saved']}条" if c["early_stop_converged"] else "跑满"
+            print(f"  - {c['id']}: 先后手{'一致' if c['order_consistent'] else '有差异'} | {es_tag} ({c['events_early_stop']}/{c['events_full']}) | RAG 支持 {c['rag_law_hits']} / 反驳 {c['rag_counter_hits']} / 时间提醒 {c['temporal_warnings']}")
         return
     try:
         if cmd.file:
