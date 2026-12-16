@@ -11,7 +11,7 @@ from pydantic import Field
 
 from .accounts import current_user
 from .live import HUMAN_ROLES, Move, Room, schedule
-from .hearing import simulate
+from .hearing import ROLES, simulate
 from .provider import Provider, ProviderError, TurnCancelled, generate
 from .prompts import skill_versions
 from .rag import retrieve_for_turn
@@ -48,6 +48,7 @@ class StartRun(Input):
     rounds: int | None = Field(default=None, ge=1, le=4)
     use_model: bool = True
     consent: bool = False
+    role: Literal["p_lawyer", "d_lawyer", "p", "d", "judge", "witness", "expert"] | None = None
     seats: list[Literal["p_lawyer", "d_lawyer", "p", "d", "judge", "witness", "expert"]] = Field(default_factory=list, max_length=7)
     all_ai: bool = False
     early_stop: bool = True
@@ -89,9 +90,10 @@ def model_id(use_model):
 
 
 def snapshot(room, versions):
+    human_role = room.human_seats[0] if room.human_seats else None
     return copy.deepcopy({
         "docket": room.case.model_dump(mode="json"), "seat": room.seat,
-        "seats": list(room.human_seats), "plan": room.plan, "events": room.events,
+        "human_role": human_role, "seats": [human_role] if human_role else [], "plan": room.plan, "events": room.events,
         "revision": room.index, "result": room.final, "material_versions": versions,
         "adaptive": room.adaptive, "max_rounds": room.max_rounds,
         "debate_decisions": room.debate_decisions,
@@ -105,6 +107,10 @@ def snapshot(room, versions):
 
 
 def restore(run_id, data):
+    if data.get("human_role") in HUMAN_ROLES:
+        seats = [data["human_role"]]
+    else:
+        seats = data.get("seats") or []
     room = Room(Docket.model_validate(data["docket"]), data["seat"], data["plan"], id=run_id,
                 rag_enabled=data.get("rag_enabled", True),
                 early_stop=data.get("early_stop", False),
@@ -112,7 +118,7 @@ def restore(run_id, data):
                 web_search=data.get("web_search", False),
                 code_network=data.get("code_network", False),
                 case_id=data.get("case_id", ""),
-                human_seats=data.get("seats") or [])
+                human_seats=seats)
     room.events = data["events"]
     room.index = data["revision"]
     room.final = data["result"]
@@ -153,7 +159,7 @@ def copy_checkpoints(db, source_id, target_id, before_revision):
     """, (target_id, source_id, before_revision))
 
 
-def node_map(db, run_id, events):
+def node_map(db, run_id, events, human_role=None):
     """为每条消息标出它所在的检查点，以及能否从该节点继续或改写。"""
     rows = db.execute(
         "SELECT revision,snapshot FROM court_checkpoints WHERE run_id=%s ORDER BY revision",
@@ -169,7 +175,8 @@ def node_map(db, run_id, events):
         after = first_revision.get(event.get("seq"))
         before = after - 1 if after is not None and after > 0 else None
         can_rewrite = False
-        if (before is not None and before in snapshots and after in snapshots
+        if (human_role and event.get("role") == human_role
+                and before is not None and before in snapshots and after in snapshots
                 and not event.get("procedural") and event.get("role") != "clerk"):
             past = snapshots[before]
             step = past["plan"][past["revision"]] if past["revision"] < len(past["plan"]) else None
@@ -193,7 +200,8 @@ def dry_view(room, run, db=None):
         "fork_revision": run["fork_revision"], "change": run["change"],
     }
     if db is not None:
-        data["nodes"] = node_map(db, run["id"], data["events"])
+        human_role = room.human_seats[0] if room.human_seats else None
+        data["nodes"] = node_map(db, run["id"], data["events"], human_role)
     return data
 
 
@@ -209,14 +217,18 @@ def start_run(case_id: str, data: StartRun, user=Depends(current_user)):
         roles = [role for role in ("witness", "expert") if role in categories]
         adaptive = data.rounds is None
         limit = None if adaptive else data.rounds
-        if data.seats:
-            human_seats = [role for role in dict.fromkeys(data.seats) if role in HUMAN_ROLES]
+        if data.role:
+            human_seats = [data.role]
+        elif data.seats:
+            unique = list(dict.fromkeys(data.seats))
+            if len(unique) > 1:
+                raise HTTPException(422, "一段对话只能扮演一个角色；想尝试其他角色，请另建一段对话。")
+            human_seats = unique
         elif data.all_ai:
             human_seats = []
         else:
-            human_seats = [case["seat"]] if case["seat"] != "court" else []
-        primary_seat = human_seats[0] if human_seats else (
-            "court" if data.all_ai else case["seat"])
+            human_seats = [case["seat"]] if case["seat"] in HUMAN_ROLES else []
+        primary_seat = human_seats[0] if human_seats else "court"
         room = Room(docket, primary_seat, schedule(1 if adaptive else limit, roles, swap_order=data.swap_order),
                     adaptive=adaptive, max_rounds=limit, early_stop=data.early_stop,
                     swap_order=data.swap_order, web_search=data.web_search,
@@ -483,6 +495,7 @@ def branch_run(case_id: str, run_id: str, data: BranchRun, user=Depends(current_
             if after_snapshot.get("result") is not None or after_snapshot["revision"] >= len(after_snapshot["plan"]):
                 raise HTTPException(422, "这是这段对话的最后一步，后面没有可继续的环节了。")
             child_id = uuid4().hex
+            room = restore(child_id, after_snapshot)
             change = {"mode": "continue", "event_seq": data.event_seq, "revision": after,
                       "role": event.get("role", ""), "phase": event.get("phase", "")}
             child = db.execute("""
@@ -490,8 +503,8 @@ def branch_run(case_id: str, run_id: str, data: BranchRun, user=Depends(current_
                 VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *
             """, (child_id, case_id, run_id, after, Jsonb(change), parent["model_id"], after)).fetchone()
             copy_checkpoints(db, run_id, child_id, after)
-            save_snapshot(db, child_id, after_snapshot)
-            return dry_view(restore(child_id, after_snapshot), child, db)
+            save_snapshot(db, child_id, snapshot(room, after_snapshot["material_versions"]))
+            return dry_view(room, child, db)
         if not data.value.strip():
             raise HTTPException(422, "请填写改写后的发言。")
         if event.get("procedural") or event.get("role") == "clerk":
@@ -502,27 +515,23 @@ def branch_run(case_id: str, run_id: str, data: BranchRun, user=Depends(current_
         before = snapshots[before_revision]
         child_id = uuid4().hex
         room = restore(child_id, before)
+        my_role = room.human_seats[0] if room.human_seats else None
+        if not my_role:
+            raise HTTPException(422, "这段对话全部由 AI 演绎，不能修改角色发言；请新建一段由你扮演该角色的对话。")
+        if event.get("role") != my_role:
+            raise HTTPException(422, "这段对话中你扮演的是「" + ROLES.get(my_role, my_role) + "」，只能修改这个角色的发言；想改写其他角色的发言，请新建一段由你扮演该角色的对话。")
         step = room.view()["next"]
         if not step or step["role"] != event.get("role") or step["phase"] != event.get("phase"):
             raise HTTPException(422, "这条消息不在可改写的发言节点上。")
         versions = dict(before["material_versions"])
-        original_seats = list(room.human_seats)
-        original_seat = room.seat
-        first_snapshot = snapshot(room, versions)
         save_revision = room.index
-        if step["role"] not in room.human_seats:
-            room.human_seats.append(step["role"])
+        snapshot_before_rewrite = snapshot(room, versions)
         try:
             room.advance(Move(revision=room.index, speech=data.value),
                          moderator=Provider(server=True) if room.adaptive else None,
                          require_model=True)
         except ProviderError as exc:
             raise HTTPException(502, str(exc)) from None
-        room.human_seats = original_seats
-        room.seat = original_seat
-        if room.final:
-            room.final["seats"] = list(original_seats)
-            room.final["seat"] = original_seat
         change = {"mode": "rewrite", "event_seq": data.event_seq, "revision": save_revision,
                   "role": event.get("role", ""), "phase": event.get("phase", ""),
                   "value": data.value, "source_excerpt": str(event.get("content", ""))[:120]}
@@ -531,7 +540,7 @@ def branch_run(case_id: str, run_id: str, data: BranchRun, user=Depends(current_
             VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *
         """, (child_id, case_id, run_id, save_revision, Jsonb(change), parent["model_id"], room.index)).fetchone()
         copy_checkpoints(db, run_id, child_id, save_revision)
-        save_snapshot(db, child_id, first_snapshot)
+        save_snapshot(db, child_id, snapshot_before_rewrite)
         if room.index != save_revision:
             save_snapshot(db, child_id, snapshot(room, versions))
         return dry_view(room, child, db)

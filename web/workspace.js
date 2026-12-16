@@ -169,11 +169,12 @@ function paragraphs(value) {
 }
 function mySeats(run) {
   if (!run) return [];
-  if (Array.isArray(run.seats) && run.seats.length) return run.seats;
+  if (typeof run.human_role === "string" && run.human_role) return [run.human_role];
+  if (Array.isArray(run.seats) && run.seats.length) return [run.seats[0]];
   return run.seat && run.seat !== "court" ? [run.seat] : [];
 }
 function seatsText(seats) {
-  return seats.length ? "你扮演：" + seats.map(roleLabel).join("、") : "全部由 AI 演绎";
+  return seats.length ? "我扮演：" + roleLabel(seats[0]) : "全部由 AI 演绎";
 }
 function branchLabel(change) {
   if (!change) return "分支";
@@ -259,11 +260,11 @@ function showLogin(register = false, reset = false) {
     el("section", {class: "auth-hero"}, el("div", {class: "hero-copy"},
       el("span", {class: "hero-badge"}, "听讼 · 对话式法庭"),
       el("h2", {}, "把法庭变成一场可以回看的对话"),
-      text("导入案卷，让智能体分别扮演法官、当事人和代理人展开交锋。你可以旁听，也可以随时接过任意角色自己说。")),
+      text("导入案卷，每段对话由你扮演一个角色，其余角色由 AI 自动演绎；同一案件还能换一个角色另开一段对话。")),
       el("ul", {class: "hero-steps"},
         ...[["整理案卷", "右侧栏放材料，发言时直接调出图片、音频和文件"],
-            ["开始对话", "选择你要扮演的角色，AI 扮演其余角色"],
-            ["任意节点分支", "改写某句发言或从某个节点继续，另开一段对话"]].map(([title, note]) =>
+            ["开始对话", "每段对话选择一个你要扮演的角色，其余交给 AI"],
+            ["角色内推演", "在任意节点改写你的发言或从此重审，另开同角色分支"]].map(([title, note]) =>
           el("li", {}, el("strong", {}, title), el("span", {}, note))))),
     section));
 }
@@ -852,16 +853,16 @@ function renderAttachments(event, run) {
 function renderMessageActions(event, run, node) {
   if (!node || (!node.can_rewrite && !node.can_continue)) return null;
   const wrap = el("div", {class: "msg-actions"});
-  if (node.can_rewrite) {
-    const own = event.origin === "human";
-    const rewrite = button(own ? "修改我的发言" : "改写这条", () => openRewriteDialog(run, event, node), "quiet compact");
-    rewrite.title = own ? "重新修改这条发言，创建新分支并从该节点继续后续模拟，原对话保持不变"
-      : "用你的版本替换这条发言，并创建一段新分支对话、继续后续模拟";
+  const myRole = mySeats(run)[0];
+  const own = Boolean(myRole && event.role === myRole);
+  if (node.can_rewrite && own) {
+    const rewrite = button("修改我的发言", () => openRewriteDialog(run, event, node), "quiet compact");
+    rewrite.title = "重新修改你在这段对话中扮演的「" + roleLabel(myRole) + "」的这条发言，创建新分支并从该节点继续后续模拟，原对话保持不变";
     wrap.append(rewrite);
   }
   if (node.can_continue) {
     const branch = button("从此节点重审", () => branchFromEvent(run, event, node), "quiet compact");
-    branch.title = "保留到这条为止的庭审记录，另开一段新对话从这里重新往下演绎";
+    branch.title = "保留到这条为止的记录，另开一段新分支，仍由你扮演同一角色继续往下演绎";
     wrap.append(branch);
   }
   return wrap;
@@ -973,7 +974,7 @@ function renderComposer(run) {
   const automation = state.automation?.id === run.id ? state.automation : null;
   if (run.result) {
     wrap.append(el("div", {class: "composer-done"},
-      text("这段对话已经结束。想换一种说法或让庭审从某个节点重来，可以在任意一条发言上点「改写这条」或「从此节点重审」。", "muted"),
+      text("这段对话已经结束。想换一种说法，可以在你扮演角色的任意一条发言上点「修改我的发言」；也可以从任意节点点「从此节点重审」，另开一段同角色分支继续推演。", "muted"),
       actions(button("＋ 新对话", openNewConversationDialog, "primary"),
         run.parent_id ? button("和原分支对比", async () => showComparison(await api(runUrl() + "/compare")), "secondary") : null)));
     return wrap;
@@ -1115,8 +1116,8 @@ function renderEmptyCase() {
       button("案卷材料", toggleSidebar, "secondary")));
   const empty = el("div", {class: "empty-conversation"},
     el("span", {class: "eyebrow"}, "开始一段对话"),
-    el("h2", {}, "选择你要扮演的角色，其余交给 AI"),
-    text("你可以只旁听，让 AI 分别扮演审判长、原告、被告、双方代理人、证人和专家辅助人；也可以勾选任意角色，在轮到你时亲自发言。", "muted"),
+    el("h2", {}, "每段对话只扮演一个角色，其余交给 AI"),
+    text("选择你要扮演的一个角色，例如原告、被告、代理人或法官；其余角色由 AI 自动演绎。同一案件可以分别开多段不同角色的对话，你在自己的角色下从任意节点继续推演，形成这个角色的推演分支。", "muted"),
     actions(button("开始第一段对话", openNewConversationDialog, "primary"),
       button("编辑案件信息", () => showCaseForm(state.case), "secondary"),
       button("上传材料", () => {
@@ -1168,25 +1169,36 @@ function drawConversationRail() {
   }
   const ids = new Set(runs.map(item => item.id));
   const roots = runs.filter(item => !item.parent_id || !ids.has(item.parent_id));
-  const rootNumber = new Map(roots.map((item, index) => [item.id, index + 1]));
   const children = new Map();
   for (const item of runs) {
-    if (rootNumber.has(item.id)) continue;
+    if (!item.parent_id || !ids.has(item.parent_id)) continue;
     const list = children.get(item.parent_id) || [];
     list.push(item);
     children.set(item.parent_id, list);
   }
-  const tree = el("div", {class: "conversation-tree"});
   const order = new Map(runs.map((item, index) => [item.id, index + 1]));
-  const walk = (item, depth, rootIndex) => {
+  const groups = new Map();
+  for (const root of roots) {
+    const key = mySeats(root)[0] || "observer";
+    const list = groups.get(key) || [];
+    list.push(root);
+    groups.set(key, list);
+  }
+  const roleOrder = ["judge", "p", "d", "p_lawyer", "d_lawyer", "witness", "expert", "observer"];
+  const groupKeys = [...groups.keys()].sort((a, b) => {
+    const ai = roleOrder.indexOf(a), bi = roleOrder.indexOf(b);
+    return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi);
+  });
+  const tree = el("div", {class: "conversation-tree"});
+  const walk = (container, item, depth, rootIndex) => {
     const number = order.get(item.id) || rootIndex;
     const custom = String(item.title || "").trim();
     const labelText = runDisplayName(item, number);
     const stateText = item.completed ? "已结束" : "进行中";
-    const seats = Array.isArray(item.seats) ? item.seats : (item.seat && item.seat !== "court" ? [item.seat] : []);
+    const seats = mySeats(item);
     const sub = item.parent_id ?
       runOriginText(item, runs) + " · " + stateText :
-      (custom ? "对话 " + number + " · " + seatsText(seats) : seatsText(seats));
+      (custom ? "对话 " + number + " · " + stateText : seatsText(seats) + " · " + stateText);
     const fullTitle = labelText + " · " + sub;
     const row = el("button", {
       type: "button",
@@ -1201,11 +1213,20 @@ function drawConversationRail() {
       state.automation = null;
       renderRun(loaded);
     }));
-    tree.append(row);
-    for (const child of children.get(item.id) || []) walk(child, depth + 1, rootIndex);
+    container.append(row);
+    for (const child of children.get(item.id) || []) walk(container, child, depth + 1, rootIndex);
   };
-  for (const root of roots) walk(root, 0, rootNumber.get(root.id));
-  stages.replaceChildren(el("p", {}, "本案对话"), tree);
+  for (const key of groupKeys) {
+    const group = el("section", {class: "role-group", "data-role": key});
+    const groupRuns = groups.get(key) || [];
+    group.append(el("div", {class: "role-group-head"},
+      el("span", {class: "role-group-mark", "aria-hidden": "true"}, key === "observer" ? "AI" : roleLabel(key).slice(0, 1)),
+      el("strong", {}, key === "observer" ? "全部由 AI 演绎" : "我扮演 · " + roleLabel(key)),
+      el("small", {}, groupRuns.length + " 个起点")));
+    for (const root of groupRuns) walk(group, root, 0, order.get(root.id) || 0);
+    tree.append(group);
+  }
+  stages.replaceChildren(el("p", {}, "本案对话 · 按角色分组"), tree);
 }
 function setSidebar(open) {
   const shell = main.querySelector(".chat-shell");
@@ -1389,11 +1410,15 @@ function openNewConversationDialog() {
     ["d_lawyer", "被告代理人", "质证、反驳与辩论", true],
     ["witness", "证人", "转述证人材料", hasWitness],
     ["expert", "专家辅助人", "说明鉴定意见", hasExpert],
+    ["none", "不扮演，全部由 AI 演绎", "我只旁听，由 AI 演绎全部角色", true],
   ];
+  const preset = state.case.seat && roles.some(([key, , , enabled]) => key === state.case.seat && enabled)
+    ? state.case.seat : "p_lawyer";
   const roleCards = roles.map(([key, name, desc, enabled]) => {
-    const checkbox = el("input", {type: "checkbox", name: "roles", value: key, ...(enabled ? {} : {disabled: ""})});
-    return el("label", {class: "role-option" + (enabled ? "" : " disabled")},
-      checkbox, el("span", {}, el("strong", {}, name), el("small", {}, enabled ? desc : "本案没有对应材料，不会出现这个角色")));
+    const radio = el("input", {type: "radio", name: "role", value: key,
+      ...(enabled ? {} : {disabled: ""}), ...(key === preset ? {checked: ""} : {})});
+    return el("label", {class: "role-option" + (enabled ? "" : " disabled") + (key === "none" ? " observer-option" : "")},
+      radio, el("span", {}, el("strong", {}, name), el("small", {}, enabled ? desc : "本案没有对应材料，不会出现这个角色")));
   });
   const web = checkRow("web", "让角色在对话中检索公开法律资料", "没有配置检索服务时会自动跳过。", true);
   const codeNet = checkRow("code_network", "允许角色编写的 Python 访问网络", "默认关闭，推荐保持关闭。", false);
@@ -1406,19 +1431,22 @@ function openNewConversationDialog() {
   const submit = form("开始对话", async data => {
     if (!model.available) throw new Error("请先配置模型后再开始对话。");
     if (model.external && !data.has("consent")) throw new Error("请先勾选同意向模型发送案卷文本。");
-    const seats = data.getAll("roles");
+    const chosen = String(data.get("role") || "none");
+    const role = chosen === "none" ? null : chosen;
     const run = await post(caseUrl() + "/runs", {
-      use_model: true, consent: data.has("consent"), seats, all_ai: seats.length === 0,
+      use_model: true, consent: data.has("consent"), role, all_ai: !role,
       web_search: data.has("web"), code_network: data.has("code_network"),
     });
     dialog.close();
     await refreshCase();
     renderRun(run);
-    showNotice(seats.length ? "对话已开始。轮到你时会停下来等你发言。" : "对话已开始，AI 会完成整段演绎。");
+    showNotice(role
+      ? "对话已开始。这段对话由你扮演「" + roleLabel(role) + "」，其余角色由 AI 演绎；轮到你时会停下来等你发言。"
+      : "对话已开始。这段对话全部由 AI 演绎，你可以在任意节点从此处重审。");
     if (run.next && !run.result && !run.waiting) await playHearing(run, true);
   }, el("fieldset", {class: "role-picker"},
-      el("legend", {}, "你想亲自扮演哪些角色？"),
-      el("p", {class: "muted"}, "可以一个都不选，由 AI 完成整段对话；也可以勾选任意角色，在轮到你时亲自发言。"),
+      el("legend", {}, "选择你要扮演的一个角色"),
+      el("p", {class: "muted"}, "每段对话只绑定一个你的角色，其余角色由 AI 自动演绎。想换角色，另开一段对话。"),
       el("div", {class: "role-grid"}, ...roleCards)),
     el("div", {class: "dialog-options"}, web, codeNet, consent),
     modelStatus);
@@ -1462,11 +1490,11 @@ function openRenameDialog(run) {
 }
 function openRewriteDialog(run, event, node) {
   const original = humanizeText(event.content, run.docket);
-  const own = event.origin === "human";
-  const role = roleLabel(event.role);
+  const roleKey = mySeats(run)[0] || event.role;
+  const role = roleLabel(roleKey);
   const input = area("value", original, 3000);
   const dialog = el("dialog", {class: "app-dialog"});
-  const submit = form(own ? "保存修改并创建新分支" : "创建分支并继续", async data => {
+  const submit = form("保存修改并创建新分支", async data => {
     const value = String(data.get("value") || "").trim();
     if (!value) throw new Error("请填写修改后的发言。");
     const updated = await post(caseUrl() + "/runs/" + run.id + "/branch",
@@ -1477,12 +1505,12 @@ function openRewriteDialog(run, event, node) {
     renderRun(updated);
     const numbers = runNumberMap(state.case.runs || []);
     const branchName = runDisplayName(updated, numbers.get(updated.id));
-    showNotice("已修改发言并创建新分支「" + branchName + "」，原对话保持不变。");
+    showNotice("已修改发言并创建新分支「" + branchName + "」，仍由你扮演「" + role + "」，原对话保持不变。");
     if (updated.next && !updated.result && !updated.waiting) await playHearing(updated, true);
-  }, label((own ? "修改后的发言" : "改写后的发言") + "（以「" + role + "」的身份说出）", input));
+  }, label("修改后的发言（以你扮演的「" + role + "」身份说出）", input));
   dialog.append(el("div", {class: "dialog-card wide-dialog"},
-    el("h2", {}, own ? "修改我的发言，创建新分支" : "改写这条发言，创建新分支"),
-    text("会完整保留这条之前的对话记录，原对话保持不变；保存后在新分支里用你的版本替换这条发言，并从下一轮开始自动继续后续模拟。遇到你扮演的角色时会停下来等你。", "muted"),
+    el("h2", {}, "修改我的发言，创建新分支"),
+    text("会完整保留这条之前的对话记录，原对话保持不变；保存后在新分支里用你的版本替换这条属于「" + role + "」的发言，并从下一轮开始自动继续后续模拟。之后轮到你扮演的「" + role + "」时会停下来等你。", "muted"),
     submit,
     actions(anchorButton("取消", () => dialog.close()))));
   dialog.addEventListener("click", e => { if (e.target === dialog) dialog.close(); });
@@ -1498,7 +1526,8 @@ async function branchFromEvent(run, event, node) {
   await refreshCase();
   state.automation = null;
   renderRun(child);
-  showNotice("已从这条发言创建一段新对话，从该节点重新庭审。");
+  const role = mySeats(child)[0];
+  showNotice("已从这条发言创建新分支" + (role ? "，仍由你扮演「" + roleLabel(role) + "」" : "，仍全部由 AI 演绎") + "，从该节点继续推演，原对话保持不变。");
   if (child.next && !child.result && !child.waiting) await playHearing(child, true);
 }
 async function playHearing(run, untilHuman = true) {

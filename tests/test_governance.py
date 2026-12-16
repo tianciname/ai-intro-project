@@ -126,30 +126,32 @@ class GovernanceAndCounterfactualTest(unittest.TestCase):
             close(state_full["id"])
 
 
-    def test_hotseat_multiple_human_seats_and_evidence_ownership(self):
+    def test_single_human_seat_and_evidence_ownership(self):
         from fastapi import HTTPException
-        state = start(Start(docket=EXAMPLES[0], seat="p_lawyer", seats=["p_lawyer", "d_lawyer"], rounds=1, rag=True, early_stop=False))
+        from pydantic import ValidationError
+        with self.assertRaises(ValidationError):
+            Start(docket=EXAMPLES[0], seat="d_lawyer", seats=["p_lawyer", "d_lawyer"], rounds=1, rag=True, early_stop=False)
+        state = start(Start(docket=EXAMPLES[0], seat="d_lawyer", seats=["d_lawyer"], rounds=1, rag=True, early_stop=False))
         try:
-            self.assertEqual(state["seats"], ["p_lawyer", "d_lawyer"])
+            self.assertEqual(state["seats"], ["d_lawyer"])
+            self.assertEqual(state["human_role"], "d_lawyer")
             cur = state
             seen_human_seats = []
             while cur["next"]:
                 if cur["waiting"]:
                     actor = cur["active_seat"]
                     seen_human_seats.append(actor)
-                    if actor == "d_lawyer":
-                        # 校验热座下跨席位提交证据会被拦截
-                        bad_ev = Evidence(id="E99", side="p", name="错席材料", text="测试", topics=["agreement"])
-                        with self.assertRaises(HTTPException):
-                            advance(state["id"], Move(revision=cur["revision"], speech="被告律师发言", evidence=[bad_ev]))
-                        ok_ev = Evidence(id="E99", side="d", name="被告补充说明", text="补充说明已核对往来", topics=["agreement"])
-                        cur = advance(state["id"], Move(revision=cur["revision"], speech="被告律师质证发言。", evidence=[ok_ev]))
-                    else:
-                        cur = advance(state["id"], Move(revision=cur["revision"], speech="原告律师举证发言。"))
+                    self.assertEqual(actor, "d_lawyer")
+                    # 校验单角色对话下跨席位提交证据会被拦截
+                    bad_ev = Evidence(id="E99", side="p", name="错席材料", text="测试", topics=["agreement"])
+                    with self.assertRaises(HTTPException):
+                        advance(state["id"], Move(revision=cur["revision"], speech="被告律师发言", evidence=[bad_ev]))
+                    ok_ev = Evidence(id="E99", side="d", name="被告补充说明", text="补充说明已核对往来", topics=["agreement"])
+                    cur = advance(state["id"], Move(revision=cur["revision"], speech="被告律师质证发言。", evidence=[ok_ev]))
                 else:
                     cur = advance(state["id"], Move(revision=cur["revision"]))
-            self.assertEqual(seen_human_seats, ["p_lawyer", "d_lawyer"])
-            self.assertEqual(cur["result"]["seats"], ["p_lawyer", "d_lawyer"])
+            self.assertEqual(seen_human_seats, ["d_lawyer"])
+            self.assertEqual(cur["result"]["seats"], ["d_lawyer"])
             self.assertTrue(any(e.id == "E99" for e in cur["docket"].evidence))
         finally:
             close(state["id"])
@@ -184,7 +186,7 @@ class GovernanceAndCounterfactualTest(unittest.TestCase):
         self.assertNotIn("P92", f_rejected["laws"])
         self.assertTrue(f_rejected["acknowledgment"])
 
-    def test_snapshot_restore_keeps_hotseat_and_governance_fields(self):
+    def test_snapshot_restore_normalizes_legacy_multi_seat_and_keeps_governance(self):
         from court.live import Room, schedule
         from court.persistent import restore, snapshot
         room = Room(EXAMPLES[0], "p_lawyer", schedule(1), human_seats=["p_lawyer", "d_lawyer"],
@@ -192,8 +194,10 @@ class GovernanceAndCounterfactualTest(unittest.TestCase):
         room.converged = True
         room.stale_debate_turns = 2
         data = snapshot(room, {})
+        self.assertEqual(data["seats"], ["p_lawyer"])
+        self.assertEqual(data["human_role"], "p_lawyer")
         restored = restore("run-xyz", data)
-        self.assertEqual(restored.human_seats, ["p_lawyer", "d_lawyer"])
+        self.assertEqual(restored.human_seats, ["p_lawyer"])
         self.assertEqual(restored.seat, "p_lawyer")
         self.assertTrue(restored.early_stop)
         self.assertTrue(restored.swap_order)
@@ -201,6 +205,14 @@ class GovernanceAndCounterfactualTest(unittest.TestCase):
         self.assertTrue(restored.converged)
         self.assertEqual(restored.stale_debate_turns, 2)
         self.assertEqual(restored.case_id, "case-xyz")
+        # 旧快照里存了多人席位，读取时也只保留第一个，避免一段对话多角色接管
+        legacy = dict(data)
+        legacy.pop("human_role", None)
+        legacy["seats"] = ["p_lawyer", "d_lawyer"]
+        self.assertEqual(restore("legacy-run", legacy).human_seats, ["p_lawyer"])
+        observer = Room(EXAMPLES[0], "court", schedule(1), human_seats=[])
+        self.assertEqual(observer.human_seats, [])
+        self.assertEqual(observer.seat, "court")
 
     def test_ablation_evaluation_metrics(self):
         from corpus import evaluate_ablation

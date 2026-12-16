@@ -27,7 +27,7 @@ HumanSeat = Literal["p_lawyer", "d_lawyer", "p", "d", "judge", "witness", "exper
 class Start(Input):
     docket: Docket
     seat: Literal["p_lawyer", "d_lawyer", "p", "d", "judge", "witness", "expert", "court"] = "p_lawyer"
-    seats: list[HumanSeat] = Field(default_factory=list, max_length=7)
+    seats: list[HumanSeat] = Field(default_factory=list, max_length=1)
     rounds: int = Field(default=2, ge=1, le=4)
     rag: bool = True
     early_stop: bool = True
@@ -259,12 +259,15 @@ class Room:
 
     def __post_init__(self):
         self.case = self.case.model_copy(update={"use_model":False})
-        self.human_seats = [role for role in dict.fromkeys(self.human_seats)
-                            if role in HUMAN_ROLES]
-        if not self.human_seats and self.seat != "court":
-            self.human_seats = [self.seat]
-        if self.human_seats and self.seat not in self.human_seats:
+        # 一段对话只绑定一个真人角色（或全部由 AI 演绎）；旧的多角色快照读取时归一化为第一个角色。
+        roles = [role for role in dict.fromkeys(self.human_seats) if role in HUMAN_ROLES]
+        self.human_seats = roles[:1]
+        if self.human_seats:
             self.seat = self.human_seats[0]
+        elif self.seat in HUMAN_ROLES:
+            self.human_seats = [self.seat]
+        else:
+            self.seat = "court"
         if self.retriever is None:
             self.retriever = EvidenceRetriever()
         self.retriever.add_evidence(self.case.evidence)
@@ -301,8 +304,9 @@ class Room:
     def view(self):
         step = self.plan[self.index] if self.index < len(self.plan) else None
         waiting = bool(step and step["role"] in self.human_seats)
+        human_role = self.human_seats[0] if self.human_seats else None
         return dict(id=self.id, revision=self.index, total=len(self.plan), next=step, seat=self.seat,
-                    seats=list(self.human_seats), active_seat=step["role"] if waiting else None,
+                    human_role=human_role, seats=list(self.human_seats), active_seat=step["role"] if waiting else None,
                     rag=self.rag_enabled, early_stop=self.early_stop, converged=self.converged,
                     web_search=self.web_search, code_network=self.code_network, waiting=waiting, docket=self.case,
                     events=list(self.events), result=self.final, adaptive=self.adaptive,
@@ -583,9 +587,9 @@ def test_provider(provider: Provider):
 
 
 def start(data: Start):
-    human_seats = list(dict.fromkeys(data.seats)) if data.seats else ([] if data.seat == "court" else [data.seat])
-    primary_seat = human_seats[0] if human_seats else data.seat
-    room = Room(data.docket, primary_seat, schedule(data.rounds, swap_order=data.swap_order),
+    role = data.seats[0] if data.seats else data.seat
+    human_seats = [] if role == "court" else [role]
+    room = Room(data.docket, role, schedule(data.rounds, swap_order=data.swap_order),
                 rag_enabled=data.rag, early_stop=data.early_stop, swap_order=data.swap_order,
                 web_search=data.web_search, case_id=data.case_id, human_seats=human_seats)
     with guard:

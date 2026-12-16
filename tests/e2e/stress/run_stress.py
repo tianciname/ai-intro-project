@@ -101,7 +101,7 @@ def main():
     log(f"created stress case {case_id[:8]} evidence=40")
 
     start_payload = {
-        "consent": True, "use_model": True, "seats": ["p_lawyer", "d_lawyer"],
+        "consent": True, "use_model": True, "role": "p_lawyer",
         "web_search": True, "code_network": False,
     }
     s, run = c.req("POST", f"/api/cases/{case_id}/runs", start_payload)

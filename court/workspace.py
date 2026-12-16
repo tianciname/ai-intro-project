@@ -165,7 +165,12 @@ def get_case(case_id: str, user=Depends(current_user)):
         runs = db.execute("""
             SELECT r.id,r.parent_id,r.fork_revision,r.change,r.current_revision,r.model_id,r.created_at,r.title,
                    (c.snapshot->>'result' IS NOT NULL) AS completed,
-                   c.snapshot->'seats' AS seats, c.snapshot->>'seat' AS seat,
+                   CASE WHEN jsonb_array_length(COALESCE(c.snapshot->'seats','[]'::jsonb)) > 0
+                        THEN jsonb_build_array(c.snapshot->'seats'->>0) ELSE '[]'::jsonb END AS seats,
+                   CASE WHEN jsonb_array_length(COALESCE(c.snapshot->'seats','[]'::jsonb)) > 0
+                        THEN c.snapshot->'seats'->>0 ELSE 'court' END AS seat,
+                   CASE WHEN jsonb_array_length(COALESCE(c.snapshot->'seats','[]'::jsonb)) > 0
+                        THEN c.snapshot->'seats'->>0 ELSE NULL END AS human_role,
                    jsonb_array_length(c.snapshot->'events') AS events,
                    (c.snapshot->'plan'->r.current_revision)->>'role' AS next_role,
                    (c.snapshot->'plan'->r.current_revision)->>'phase' AS next_phase,
