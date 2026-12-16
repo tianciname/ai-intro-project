@@ -55,6 +55,20 @@ class ChatRetryTest(unittest.TestCase):
         self.assertEqual(opener.calls, 2)
         self.assertTrue(result["ok"])
 
+    def test_deepseek_review_budget_is_large_enough_for_verdict(self):
+        class Capture:
+            def open(self, request, timeout=None):
+                self.payload = json.loads(request.data.decode("utf-8"))
+                return _Resp({"choices": [{"message": {"content": '{"ok": true}'}}]})
+
+        opener = Capture()
+        provider_value = Provider(base_url="https://api.deepseek.com", model="deepseek-flash", key="test-key")
+        with patch("court.provider.endpoint", return_value="https://api.deepseek.com/chat/completions"), \
+                patch("court.provider.build_opener", return_value=opener):
+            chat(provider_value, "system", {"case": "x"})
+        self.assertEqual(opener.payload["max_tokens"], 16384)
+        self.assertEqual(opener.payload["reasoning_effort"], "low")
+
 
 if __name__ == "__main__":
     unittest.main()

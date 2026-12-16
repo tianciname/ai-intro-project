@@ -25,14 +25,29 @@ def new_ground(turns, earlier):
     return False
 
 
-def suggestion(provider, unresolved, recent, require_model=False):
+def focus_counts(events):
+    """统计此前各争点被法官选为辩论重点的轮数，供复杂案件轮换重点。"""
+    counts = {}
+    for event in events:
+        if (event.get("role") == "judge" and event.get("phase") == "法官主持"
+                and event.get("direction") == "continue" and event.get("topic")):
+            counts[event["topic"]] = counts.get(event["topic"], 0) + 1
+    return counts
+
+
+def suggestion(provider, unresolved, recent, require_model=False, counts=None, rounds_done=None):
     if provider is None:
         if require_model:
             raise ProviderError("法官主持需要模型，请检查配置后重试。")
         return None
+    counts = counts or {}
+    prioritized = min((item["key"] for item in unresolved),
+                      key=lambda key: (counts.get(key, 0), [i["key"] for i in unresolved].index(key)))
     context = {
-        "已完成辩论轮次": len(completed_debates(recent)),
-        "待核争点": [{"编号": item["key"], "名称": item["title"], "缺口": item["next"]} for item in unresolved],
+        "已完成辩论轮次": rounds_done if rounds_done is not None else len(completed_debates(recent)),
+        "待核争点": [{"编号": item["key"], "名称": item["title"], "缺口": item["next"],
+                       "已作为重点次数": counts.get(item["key"], 0)} for item in unresolved],
+        "建议优先争点": prioritized,
         "公开发言": [{key: event[key] for key in ("role", "content", "topic", "refs", "laws")} for event in recent],
     }
     prompt = PERSONAS["judge"] + (
@@ -40,6 +55,8 @@ def suggestion(provider, unresolved, recent, require_model=False):
         "不要为了凑轮次继续。请只判断程序安排，不给出实体结论。"
         "第一轮只算一次交锋；只要还有待核争点，且双方尚未逐项回应对方本轮提出的证据和论点，"
         "应再给一轮回应机会，不能仅因仍有疑点就结束。连续两轮没有新论点、新证据或新法条时，才应评议。"
+        "如果仍有多个待核争点，优先选择尚未作为辩论重点的争点，其次选择主持次数最少的争点；"
+        "不要连续两轮以上重复同一争点，避免原地打转导致其他争点没有机会展开。"
         "如果再多一轮能澄清卷内仍有分歧的事实，返回 JSON "
         '{"action":"continue","focus":"争点编号"}；如果还需要新材料才能推进，'
         '或辩论已充分，返回 {"action":"review","focus":null}。'
@@ -93,16 +110,22 @@ def decide(events, findings, max_rounds=None, provider=None, require_model=False
         prior.extend(turns)
     if no_new >= 2:
         return {**record, "reason": "连续两轮没有新增争点、证据引用或法条引用，未解决的问题将在评议中列出。"}
-    proposed = suggestion(provider, unresolved, events[-8:], require_model)
+    counts = focus_counts(events)
+    proposed = suggestion(provider, unresolved, events[-8:], require_model, counts, count)
     if require_model and not proposed:
         raise ProviderError("法官返回的主持安排无法识别，请重试当前回合。")
     if proposed and proposed["action"] == "review":
         return {**record, "source": "agent",
                 "reason": "本轮辩论到此结束。现有材料仍不足以查清的问题，我会在评议中逐项列明。"}
-    coverage = {event["topic"] for event in prior}
+    if proposed and proposed["action"] == "continue" and counts.get(proposed["focus"], 0) >= 2:
+        alternatives = [item for item in unresolved if counts.get(item["key"], 0) < counts.get(proposed["focus"], 0)]
+        if alternatives:
+            focus = min(alternatives, key=lambda item: (counts.get(item["key"], 0), unresolved.index(item)))
+            return {**record, "action": "continue", "source": "rules", "focus": focus["key"],
+                    "reason": f"「{focus['title']}」尚未充分辩论，下一轮转向这个争点，避免同一争点原地重复。"}
     focus = next((item for item in unresolved if proposed and item["key"] == proposed["focus"]), None)
     if focus is None:
-        focus = next((item for item in unresolved if item["key"] not in coverage), None) or unresolved[0]
+        focus = min(unresolved, key=lambda item: (counts.get(item["key"], 0), unresolved.index(item)))
     source = "agent" if proposed else "rules"
     return {**record, "action": "continue", "source": source, "focus": focus["key"],
             "reason": f"「{focus['title']}」仍需核对，下一轮请围绕这个争点回应。"}

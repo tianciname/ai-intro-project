@@ -267,7 +267,8 @@ def main():
         s1, _, cases = main.get("/api/cases")
         s2, _, practice = main.get("/api/cases/practice")
         assert s1 == 200 and isinstance(cases, list)
-        assert s2 == 200 and len(practice) == 4, (s2, practice)
+        assert s2 == 200 and len(practice) == 5, (s2, practice)
+        assert any(item.get("key") == "stress-35m-offset" for item in practice), practice
         R.practice = practice
         R.ok("C13", f"案件列表 {len(cases)} 条，体验案例 {len(practice)} 个")
     call("C13", c13)

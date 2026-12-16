@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from court.live import Move, Room, schedule
-from court.moderation import close_repeated_focus, decide
+from court.moderation import close_repeated_focus, decide, suggestion
 from court.schemas import Docket
 
 
@@ -104,3 +104,38 @@ class AdaptiveHearingTest(unittest.TestCase):
             room.advance(Move(revision=room.index))
         self.assertEqual(room.view()["debated"], 2)
         self.assertFalse(room.debate_decisions)
+
+    def test_complex_case_rotates_focus_after_same_topic_repeats(self):
+        findings = [FINDING, {"key": "delivery", "title": "实际交付", "state": "conflict", "next": "核对流水。"}]
+        events = [
+            {"phase": "第 1 轮辩论", "role": "p_lawyer", "topic": "agreement",
+             "refs": ["E01"], "laws": [], "content": "先看借条。"},
+            {"phase": "第 1 轮辩论", "role": "d_lawyer", "topic": "agreement",
+             "refs": ["E02"], "laws": [], "content": "借条有疑点。"},
+            {"phase": "法官主持", "role": "judge", "direction": "continue",
+             "topic": "agreement", "content": "下一轮继续借款合意。", "procedural": True,
+             "refs": [], "laws": []},
+            {"phase": "第 2 轮辩论", "role": "p_lawyer", "topic": "agreement",
+             "refs": ["E03"], "laws": [], "content": "补充流水。"},
+            {"phase": "第 2 轮辩论", "role": "d_lawyer", "topic": "agreement",
+             "refs": ["E04"], "laws": [], "content": "流水有重复。"},
+            {"phase": "法官主持", "role": "judge", "direction": "continue",
+             "topic": "agreement", "content": "下一轮继续借款合意。", "procedural": True,
+             "refs": [], "laws": []},
+        ]
+        with patch("court.moderation.chat", return_value={"action": "continue", "focus": "agreement"}):
+            decision = decide(events, findings, None, provider=object())
+        self.assertEqual((decision["action"], decision["focus"], decision["source"]),
+                         ("continue", "delivery", "rules"))
+        self.assertIn("尚未充分辩论", decision["reason"])
+
+    def test_suggestion_gets_total_round_count_not_recent_window(self):
+        seen = {}
+
+        def fake(provider, system, body):
+            seen.update(body)
+            return {"action": "continue", "focus": "agreement"}
+
+        with patch("court.moderation.chat", side_effect=fake):
+            suggestion(object(), [FINDING], debate(1), rounds_done=7)
+        self.assertEqual(seen["已完成辩论轮次"], 7)

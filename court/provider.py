@@ -98,8 +98,9 @@ def chat(provider, system, body, test=False):
                 {"role": "user", "content": json.dumps(body, ensure_ascii=False)}]
     payload = {"model": model.strip(), "messages": messages, "stream": False}
     if urlsplit(url).hostname == "api.deepseek.com":
-        # 思考链与最终 JSON 共用输出预算，评议回合的逐项构成要件较长，留足 8192 避免截断。
-        payload.update(thinking={"type": "enabled"}, reasoning_effort="low", max_tokens=8192)
+        # 思考链与最终 JSON 共用输出预算；复杂案件的评议需逐项写构成要件，
+        # 8192 在长思考下会被截断，提高到 16384 留足余量（模型仍只按实际生成计费）。
+        payload.update(thinking={"type": "enabled"}, reasoning_effort="low", max_tokens=16384)
         if not test:
             payload["response_format"] = {"type": "json_object"}
     try:
@@ -128,7 +129,8 @@ def chat(provider, system, body, test=False):
                     raise
                 continue
     except HTTPError as e:
-        tip = {401:"请核对 API Key", 403:"请核对模型权限", 404:"请核对基础地址和模型名",
+        tip = {401:"请核对 API Key", 402:"模型账户余额或配额不足，请充值或更换模型",
+               403:"请核对模型权限", 404:"请核对基础地址和模型名",
                429:"配额不足或请求过快，请稍后重试", 400:"请核对模型名称、上下文长度及兼容格式"}.get(e.code, "请检查服务状态")
         raise ProviderError(f"服务返回 HTTP {e.code}，{tip}。") from None
     except (TimeoutError, OSError):
