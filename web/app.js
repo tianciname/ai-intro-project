@@ -75,6 +75,12 @@ function renderInside(){
       ${timeline.map(t=>`<article class="time"><strong>${h(t.date)}</strong> ${refChips([t.ref])}<p>${h(t.quote)}</p></article>`).join("")||empty("未提取到完整日期，可在材料中使用 2025年3月8日 等格式。")}`:opinionHTML()}</div>`;
   }
 }
+function traceHTML(trace){
+  if(!Array.isArray(trace)||!trace.length)return "";
+  const icons={think:"思",reasoning:"思",tool:"具",code:"码",chart:"图"};
+  const steps=trace.map(s=>`<div class="traceStep ${h(s.kind||"tool")}"><div class="traceHead"><span class="traceBadge">${icons[s.kind]||"·"}</span><strong>${h(s.title||s.tool||"步骤")}</strong>${s.status&&s.status!=="ok"?`<em class="traceStatus">${s.status==="skipped"?"未启用 / 跳过":"调用失败"}</em>`:""}</div>${s.tool?`<code class="traceTool">${h(s.tool)}${s.args&&Object.keys(s.args).length?" "+h(JSON.stringify(s.args)):""}</code>`:""}${s.detail?`<p class="${s.kind==="reasoning"?"traceReasoning":"traceDetail"}">${h(s.detail)}</p>`:""}${(s.links||[]).length?`<div class="traceLinks">${s.links.map(l=>`<a href="${h(l.url)}" target="_blank" rel="noreferrer">${h(l.title)}</a>`).join("")}</div>`:""}${s.code?`<details class="traceCode"><summary>查看执行的 Python 脚本</summary><pre>${h(s.code)}</pre></details>`:""}</div>`).join("");
+  return `<details class="agentTrace"><summary>智能体轨迹 · ${trace.length} 步（思考 / 工具调用）</summary><div class="traceSteps">${steps}</div></details>`;
+}
 function renderEvents(){
   const log=$("#log");if(!log)return;
   const list=result.events.slice(0,cursor).filter(e=>!focus||e.topic===focus);
@@ -85,7 +91,7 @@ function renderEvents(){
     return div+`<article class="entry ${e.role}" id="e${e.seq}"><div class="avatar">${icon((e.role==="judge"||e.role==="clerk")?e.role:e.role.endsWith("lawyer")?"law":"person",19)}</div>
       <div><div class="eTop"><strong>${C.roles[e.role]}</strong>${e.topic?`<small>${C.topics[e.topic].title}</small>`:""}${e.reply?btn("jump","回应 #"+e.reply,"","reply",e.reply):""}${originLabel(e)}
       <small class="seq">#${String(e.seq).padStart(2,"0")}</small></div>
-      ${e.context?`<small>背景 · ${h(e.context)}</small>`:""}<p>${h(e.content)}</p>
+      ${e.context?`<small>背景 · ${h(e.context)}</small>`:""}<p>${h(e.content)}</p>${traceHTML(e.trace)}
       ${e.refs.length||e.laws.length?`<div class="chips">${refChips(e.refs)}${lawChips(e.laws)}</div>`:""}${e.novelty&&!e.novelty.is_novel?`<small class="staleTag">未引入新证据或法条（与近期辩论相似度 ${Math.round((e.novelty.similarity||0)*100)}%）</small>`:""}</div></article>`;
   }).join("");
   if(running || active())log.scrollTop=log.scrollHeight;
@@ -153,6 +159,7 @@ function opinionHTML(){
   <h3>证据规则复核</h3><p>${h(result.opinion)}</p><small>${h(result.limitation)}</small>
   <h3>${perspectives[perspective]} · ${title}</h3>${items.map(([k,s])=>`<p><b>${k}</b>　${h(s)}</p>`).join("")}
   ${(result.prioritized_questions||[]).length?`<h3>高价值追问清单（VOI 优先排序）</h3><ol class="voiList">${result.prioritized_questions.map(q=>`<li><strong>${h(q.title)}</strong> <span class="state ${q.state}">${{conflict:"存在争议",missing:"缺少材料",pending:"待核原件",covered:"有材料支持",idle:"未见明确主张"}[q.state]||q.state}</span> · 优先度 ${q.priority}<p>${h(q.question)}</p><small>建议补核：${h(q.action)}</small></li>`).join("")}</ol>`:""}
+  ${result.chart?`<details class="resultChart" open><summary>可视化分析 · 争点证据力图表</summary><img class="chartImg" alt="各争点证据力参考分" src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(result.chart)}"></details>`:""}
   <h3>判断依据</h3>${result.findings.map(f=>`<div class="basis"><b>${f.title} · ${f.status}${f.evidence_score?` · 证据力 ${f.evidence_score.score} 分（${h(f.evidence_score.level)}）`:""}</b><p>${h(f.reason)}</p><div class="chips">${refChips([...f.positive,...f.negative])}${lawChips(f.laws)}</div>${f.moves.length?btn("topic","追溯发言 · "+f.moves.map(n=>"#"+n).join(" / "),"msg","link",f.key):""}</div>`).join("")}</section>`;
 }
 

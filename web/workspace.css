@@ -493,3 +493,30 @@ audio { width: 100%; margin-top: .22rem; }
 .basis-note { margin: .3rem 0; }
 .basis-note strong { display: block; font-size: .82rem; color: #765217; }
 .stale-tag { display: inline-block; margin-top: .3rem; font-size: .78rem; color: #765217; background: #f8efdf; border-radius: 999px; padding: .14rem .55rem; }
+
+/* 智能体思考与工具调用轨迹、可视化图表 */
+.agent-trace { margin: .45rem 0 .3rem; padding: .4rem .65rem; border: 1px dashed #cfd7f2; border-radius: .55rem; background: #fafbff; }
+.agent-trace > summary { font-size: .82rem; font-weight: 650; color: #4a57a5; }
+.trace-steps { display: grid; gap: .4rem; margin-top: .45rem; }
+.trace-step { padding: .42rem .55rem; border-radius: .5rem; background: white; border: 1px solid #e4e9f8; }
+.trace-step.reasoning { background: #f6f4ff; border-color: #dcd4fa; }
+.trace-step.code { background: #f4faf6; border-color: #cfe6d8; }
+.trace-step.chart { background: #fffaf0; border-color: #ecdfc2; }
+.trace-head { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.trace-head strong { font-size: .84rem; color: var(--ink); }
+.trace-badge { display: inline-grid; place-items: center; width: 1.35rem; height: 1.35rem; border-radius: 50%; background: #e8edff; color: #4350a8; font-size: .72rem; font-weight: 700; }
+.trace-step.code .trace-badge { background: #e1f1e7; color: #1d644b; }
+.trace-step.chart .trace-badge { background: #f6ecdb; color: #765217; }
+.trace-step.reasoning .trace-badge { background: #e9e3ff; color: #5a43a8; }
+.trace-tool { display: inline-block; margin-top: .2rem; font-size: .74rem; color: #55608a; background: #f1f4fd; border-radius: .35rem; padding: .08rem .35rem; overflow-wrap: anywhere; }
+.trace-detail { margin: .3rem 0 0; font-size: .82rem; color: #3b4560; }
+.trace-reasoning { margin: .3rem 0 0; font-size: .82rem; color: #4b3d7a; white-space: pre-wrap; line-height: 1.55; }
+.trace-links { display: flex; flex-direction: column; gap: .15rem; margin-top: .25rem; font-size: .78rem; }
+.trace-code { margin-top: .3rem; }
+.trace-code summary { font-size: .78rem; }
+.trace-code pre { margin: .3rem 0 0; padding: .45rem .55rem; border-radius: .45rem; background: #eef4f0; font-size: .74rem; overflow: auto; max-height: 16rem; white-space: pre-wrap; }
+.result-chart { margin-top: .75rem; padding: .55rem .7rem; border: 1px solid #d8def6; border-radius: .65rem; background: #f8f9ff; }
+.result-chart > summary { font-weight: 700; }
+.chart-figure { margin: .5rem 0 0; }
+.chart-img { display: block; width: 100%; max-width: 720px; height: auto; border-radius: .5rem; background: white; border: 1px solid #e2e7f6; }
+.chart-figure figcaption { margin-top: .3rem; font-size: .76rem; color: var(--muted); }

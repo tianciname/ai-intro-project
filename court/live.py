@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import Field, ValidationError
 
 from . import prompts
+from .agent_tools import build_tool_steps
 from .hearing import simulate, ROLES
 from .law import TOPICS
 from .provider import Provider, ProviderError, chat, generate, summarize_stages, OUTCOME_CN
@@ -30,6 +31,7 @@ class Start(Input):
     rag: bool = True
     early_stop: bool = True
     swap_order: bool = False
+    web_search: bool = False
     case_id: str = Field(default="", max_length=40)
 
 
@@ -250,6 +252,8 @@ class Room:
     human_seats: list = field(default_factory=list)
     stale_debate_turns: int = 0
     converged: bool = False
+    web_search: bool = False
+    web_cache: dict = field(default_factory=dict, repr=False)
 
     def __post_init__(self):
         self.case = self.case.model_copy(update={"use_model":False})
@@ -298,7 +302,7 @@ class Room:
         return dict(id=self.id, revision=self.index, total=len(self.plan), next=step, seat=self.seat,
                     seats=list(self.human_seats), active_seat=step["role"] if waiting else None,
                     rag=self.rag_enabled, early_stop=self.early_stop, converged=self.converged,
-                    waiting=waiting, docket=self.case,
+                    web_search=self.web_search, waiting=waiting, docket=self.case,
                     events=list(self.events), result=self.final, adaptive=self.adaptive,
                     max_rounds=self.max_rounds, summaries=self.summaries or None,
                     debated=len(completed_debates(self.events)))
@@ -434,18 +438,27 @@ class Room:
             if move.speech or move.evidence:
                 raise HTTPException(409, "现在不是你的发言轮次。")
             report = simulate(self.case)
+            bundle = None
+            if self.rag_enabled and step["action"] != "source_review":
+                bundle = retrieve_for_turn(self.case, step, self.events, report,
+                                           evidence_retriever=self.retriever,
+                                           exclude_case_id=self.case_id)
+            steps, web_results = build_tool_steps(
+                self.case, step, self.events, report, bundle,
+                web_search=self.web_search, web_cache=self.web_cache)
             if move.provider and (require_model or step["action"] != "source_review"):
-                bundle = None
-                if self.rag_enabled:
-                    bundle = retrieve_for_turn(self.case, step, self.events, report,
-                                               evidence_retriever=self.retriever,
-                                               exclude_case_id=self.case_id)
                 message = generate(move.provider, step, self.case, self.events, report,
                                    require_verdict=require_model and step["action"] == "review",
-                                   rag_bundle=bundle, summaries=self.summaries)
+                                   rag_bundle=bundle, summaries=self.summaries,
+                                   web_results=web_results)
                 trace = _trace_summary(bundle)
                 if trace:
                     message["rag"] = trace
+                thinking = message.pop("thinking", "")
+                if thinking:
+                    steps.insert(0, {"kind": "reasoning", "title": "模型思考链（DeepSeek）",
+                                     "detail": thinking, "status": "ok"})
+                message["trace"] = steps
                 origin = "model"
                 if not message["reply"] and step["action"]!="open":
                     message["reply"] = len(self.events)
@@ -453,6 +466,7 @@ class Room:
                 if require_model:
                     raise ProviderError("本轮需要模型发言，请检查服务配置后重试。")
                 message, origin = local_turn(self.case,step,self.events,report), "local"
+                message["trace"] = steps
         if auto_play and role in self.human_seats:
             message["automated_seat"] = True
         novelty = None
@@ -527,7 +541,7 @@ def start(data: Start):
     primary_seat = human_seats[0] if human_seats else data.seat
     room = Room(data.docket, primary_seat, schedule(data.rounds, swap_order=data.swap_order),
                 rag_enabled=data.rag, early_stop=data.early_stop, swap_order=data.swap_order,
-                case_id=data.case_id, human_seats=human_seats)
+                web_search=data.web_search, case_id=data.case_id, human_seats=human_seats)
     with guard:
         for key in list(rooms):
             if monotonic()-rooms[key].touched > 7200:

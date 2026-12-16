@@ -387,7 +387,8 @@ async function openCase(id) {
     const hotseat = data.has("hotseat") ? {seats: ["p_lawyer", "d_lawyer"]} : {};
     try {
       const run = await post(caseUrl() + "/runs", {
-        consent: data.has("consent"), ...(rounds === "auto" ? {} : {rounds: Number(rounds)}), ...hotseat,
+        consent: data.has("consent"), ...(rounds === "auto" ? {} : {rounds: Number(rounds)}),
+        ...hotseat, web_search: data.has("web"),
       });
       if (state.case?.id !== id) return;
       renderRun(run);
@@ -400,6 +401,8 @@ async function openCase(id) {
   state.case.seat === "court" ? null :
     label("本机热座：原告律师与被告律师轮流由本机发言（教学演示用）",
       el("input", {name: "hotseat", type: "checkbox"})),
+  label("允许智能体在庭审中联网检索公开法律资料（未配置检索服务时自动跳过）",
+    el("input", {name: "web", type: "checkbox", checked: ""})),
   text(model.available ? "庭审模型 · " + model.model : "DeepSeek 模型尚未配置。", "muted"),
   model.available && model.external ? label("同意向模型发送案卷文本、证据摘录和庭审记录", consent) : null);
   const manual = start.querySelector("[type=submit]");
@@ -673,6 +676,32 @@ function ackSummary(finding) {
     finding.ack_status === "pending" ?
       text("可回到案卷页的「疑似自认复核」确认或驳回；未经确认不按自认认定。", "muted") : null);
 }
+const traceIcons = {think: "思", reasoning: "思", tool: "具", code: "码", chart: "图"};
+function traceView(trace) {
+  if (!Array.isArray(trace) || !trace.length) return null;
+  return el("details", {class: "agent-trace"},
+    el("summary", {}, "智能体轨迹 · " + trace.length + " 步（思考 / 工具调用）"),
+    el("div", {class: "trace-steps"}, ...trace.map(step => el("div", {class: "trace-step " + (step.kind || "tool")},
+      el("div", {class: "trace-head"},
+        el("span", {class: "trace-badge"}, traceIcons[step.kind] || "·"),
+        el("strong", {}, step.title || step.tool || "步骤"),
+        step.status && step.status !== "ok" ?
+          tag(step.status === "skipped" ? "未启用 / 跳过" : "调用失败", "amber") : null),
+      step.tool ? el("code", {class: "trace-tool"}, step.tool +
+        (step.args && Object.keys(step.args).length ? " " + JSON.stringify(step.args) : "")) : null,
+      step.detail ? el("p", {class: step.kind === "reasoning" ? "trace-reasoning" : "trace-detail"}, step.detail) : null,
+      (step.links || []).length ? el("div", {class: "trace-links"},
+        ...step.links.map(item => link(item.title, item.url))) : null,
+      step.code ? el("details", {class: "trace-code"}, el("summary", {}, "查看执行的 Python 脚本"),
+        el("pre", {}, step.code)) : null))));
+}
+function chartFigure(svg, caption) {
+  if (!svg) return null;
+  return el("figure", {class: "chart-figure"},
+    el("img", {class: "chart-img", alt: caption || "争点证据力图表",
+      src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg)}),
+    caption ? el("figcaption", {}, caption) : null);
+}
 function counterfactualPanel(run) {
   const evidence = run.docket.evidence || [];
   if (!evidence.length) return null;
@@ -840,6 +869,7 @@ function renderRun(run) {
         el("strong", {}, role), tag(origin, event.origin === "model" || event.procedural ? "model" : ""),
         el("span", {class: "sequence"}, "#" + event.seq)),
       speechBody(event),
+      traceView(event.trace),
       event.novelty && !event.novelty.is_novel ?
         el("div", {class: "stale-tag"}, "本轮未引入新证据或法条（与近期辩论相似度 " +
           Math.round((event.novelty.similarity || 0) * 100) + "%）") : null,
@@ -862,6 +892,9 @@ function renderRun(run) {
     }, "primary") : null,
     el("details", {class: "verdict-opinion", open: issued?.length ? null : ""},
       el("summary", {}, "法官评议全文"), text(outcomeText(run.result.verdict_statement || run.result.opinion), "speech")),
+    run.result.chart ? el("details", {class: "result-chart", open: ""},
+      el("summary", {}, "可视化分析 · 争点证据力图表"),
+      chartFigure(run.result.chart, "各争点证据力参考分（0–100）与当前状态")) : null,
     run.parent_id ? button("对比原庭审", async () => showComparison(await api(runUrl() + "/compare")), "primary") : null,
     canPractice ? button("补交材料再推演", async () => {
       await post(caseUrl() + "/practice-supplement");

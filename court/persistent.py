@@ -26,6 +26,7 @@ class StartRun(Input):
     seats: list[Literal["p_lawyer", "d_lawyer", "p", "d"]] = Field(default_factory=list, max_length=4)
     early_stop: bool = True
     swap_order: bool = False
+    web_search: bool = False
 
 
 class RunMove(Input):
@@ -59,7 +60,7 @@ def snapshot(room, versions):
         "debate_decisions": room.debate_decisions,
         "summaries": room.summaries,
         "rag_enabled": room.rag_enabled, "early_stop": room.early_stop,
-        "swap_order": room.swap_order, "case_id": room.case_id,
+        "swap_order": room.swap_order, "web_search": room.web_search, "case_id": room.case_id,
         "converged": room.converged, "stale_debate_turns": room.stale_debate_turns,
     }
 
@@ -69,6 +70,7 @@ def restore(run_id, data):
                 rag_enabled=data.get("rag_enabled", True),
                 early_stop=data.get("early_stop", False),
                 swap_order=data.get("swap_order", False),
+                web_search=data.get("web_search", False),
                 case_id=data.get("case_id", ""),
                 human_seats=data.get("seats") or [])
     room.events = data["events"]
@@ -126,7 +128,8 @@ def start_run(case_id: str, data: StartRun, user=Depends(current_user)):
         primary_seat = human_seats[0] if human_seats else case["seat"]
         room = Room(docket, primary_seat, schedule(1 if adaptive else limit, roles, swap_order=data.swap_order),
                     adaptive=adaptive, max_rounds=limit, early_stop=data.early_stop,
-                    swap_order=data.swap_order, case_id=case_id, human_seats=human_seats)
+                    swap_order=data.swap_order, web_search=data.web_search,
+                    case_id=case_id, human_seats=human_seats)
         materials = db.execute("""
             SELECT id,version,evidence_code FROM court_materials
             WHERE case_id=%s AND version>0

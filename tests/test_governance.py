@@ -188,7 +188,7 @@ class GovernanceAndCounterfactualTest(unittest.TestCase):
         from court.live import Room, schedule
         from court.persistent import restore, snapshot
         room = Room(EXAMPLES[0], "p_lawyer", schedule(1), human_seats=["p_lawyer", "d_lawyer"],
-                    early_stop=True, swap_order=True, case_id="case-xyz")
+                    early_stop=True, swap_order=True, web_search=True, case_id="case-xyz")
         room.converged = True
         room.stale_debate_turns = 2
         data = snapshot(room, {})
@@ -197,6 +197,7 @@ class GovernanceAndCounterfactualTest(unittest.TestCase):
         self.assertEqual(restored.seat, "p_lawyer")
         self.assertTrue(restored.early_stop)
         self.assertTrue(restored.swap_order)
+        self.assertTrue(restored.web_search)
         self.assertTrue(restored.converged)
         self.assertEqual(restored.stale_debate_turns, 2)
         self.assertEqual(restored.case_id, "case-xyz")

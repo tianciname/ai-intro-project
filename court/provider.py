@@ -3,6 +3,7 @@ import ipaddress
 import json
 import re
 import socket
+import threading
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, ProxyHandler
@@ -30,6 +31,19 @@ class Provider(Input):
 
 class ProviderError(Exception):
     pass
+
+
+_REASONING = threading.local()
+
+
+def last_reasoning():
+    """返回同一线程最近一次 chat 调用返回的思考链（如 DeepSeek reasoning_content）。"""
+    value = getattr(_REASONING, "text", "")
+    return value if isinstance(value, str) else ""
+
+
+def reset_reasoning():
+    _REASONING.text = ""
 
 
 def endpoint(url):
@@ -78,12 +92,17 @@ def chat(provider, system, body, test=False):
         if not test:
             payload["response_format"] = {"type": "json_object"}
     try:
+        _REASONING.text = ""
         request = Request(url, data=json.dumps(payload, ensure_ascii=False).encode(), headers=headers)
         with build_opener(NoRedirect(), ProxyHandler({})).open(request, timeout=provider.timeout) as resp:
             decoded = json.loads(resp.read(1024 * 1024))
-        text = decoded["choices"][0]["message"]["content"]
+        message = decoded["choices"][0]["message"]
+        text = message["content"]
         if not isinstance(text, str) or not text.strip() or (secret and len(secret) > 5 and secret in text):
             raise ValueError()
+        reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
+        if isinstance(reasoning, str) and reasoning.strip() and not (secret and len(secret) > 5 and secret in reasoning):
+            _REASONING.text = reasoning.strip()[:4000]
         if test:
             return {"ok": True, "model": model, "host": urlsplit(url).hostname}
         return json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.I))
@@ -185,7 +204,7 @@ def material_entry(evidence):
     return entry
 
 
-def context_for(case, step, history, report, rag_bundle=None, summaries=None):
+def context_for(case, step, history, report, rag_bundle=None, summaries=None, web_results=None):
     topics = {f["key"]: f["question"] for f in report["findings"]}
     keys = set(k for f in report["findings"] for k in f["laws"])
     chunks_by_evidence = {}
@@ -231,6 +250,14 @@ def context_for(case, step, history, report, rag_bundle=None, summaries=None):
         data["时间效力提示"] = rag_bundle["temporal_warnings"]
     if rag_bundle and rag_bundle.get("cases"):
         data["参考类案"] = [{"标题": c["title"], "裁判要旨": c["rule"]} for c in rag_bundle["cases"]]
+    if web_results:
+        data["公开检索参考"] = {
+            "说明": "联网检索到的公开法律资料标题与摘要，仅作背景参考，正文引用不要写网址。",
+            "支持方向": [{"标题": h.get("title", ""), "摘要": h.get("snippet", "")[:180]}
+                       for h in web_results.get("support", [])[:3]],
+            "反方向": [{"标题": h.get("title", ""), "摘要": h.get("snippet", "")[:180]}
+                     for h in web_results.get("against", [])[:3]],
+        }
     if side in ("p", "d"):
         data["本方背景"] = getattr(case, side + "_context")
         data["本方代理意见"] = getattr(case, side + "_argument")
@@ -365,9 +392,12 @@ def summarize_stages(provider, stages):
 
 
 def generate(provider, step, case, history, report, *, require_verdict=False, rag_bundle=None,
-             summaries=None):
-    ctx = context_for(case, step, history, report, rag_bundle=rag_bundle, summaries=summaries)
+             summaries=None, web_results=None):
+    ctx = context_for(case, step, history, report, rag_bundle=rag_bundle, summaries=summaries,
+                      web_results=web_results)
+    reset_reasoning()
     raw = chat(provider, system_prompt(step["role"], step["action"], verdict=require_verdict), ctx)
+    reasoning = last_reasoning()
     required = {"topic", "speech", "refs", "laws", "reply"}
     # 多出的键（模型偶尔附加解释字段）忽略即可，缺少必需键才视为结构错误。
     if not isinstance(raw, dict) or not required <= raw.keys():
@@ -393,6 +423,9 @@ def generate(provider, step, case, history, report, *, require_verdict=False, ra
     basis = raw.get("basis", "")
     if isinstance(basis, str) and basis.strip() and len(basis) <= 600:
         event["analysis_summary"] = basis.strip()
+    if reasoning:
+        # 模型返回的思考链（如 DeepSeek reasoning_content）只用于界面展示，不回灌历史上下文。
+        event["thinking"] = reasoning[:2000]
     for field, valid, pattern in [("refs",valid_refs,r"E\d+(?!\d)"),
                                   ("laws",set(ctx["条文"]),r"(?:[ACPZL]\d+|E93)(?!\d)")]:
         values = raw.get(field, [])
