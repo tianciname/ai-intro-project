@@ -10,6 +10,7 @@ from urllib.request import Request, build_opener, ProxyHandler
 
 from pydantic import Field, SecretStr
 
+from .code_runner import run_python
 from .law import LAWS, applicable
 from .model import NoRedirect, config, connection_settings
 from .prompts import VERDICT_OUTCOMES, system_prompt
@@ -19,6 +20,8 @@ from .schemas import Input
 
 
 ELEMENT_STATUSES = {"satisfied", "unsatisfied", "disputed", "unknown"}
+MAX_CODE_ROUNDS = 3
+CODE_TIMEOUT = 20
 
 
 class Provider(Input):
@@ -391,12 +394,98 @@ def summarize_stages(provider, stages):
     return {key: _local_summary(events) for key, _, events in stages}
 
 
+def python_request(raw):
+    """识别角色智能体的自由代码工具调用：{"python": "...", "purpose": "..."}。"""
+    if not isinstance(raw, dict):
+        return None
+    code = raw.get("python")
+    if not isinstance(code, str) or not code.strip():
+        code = raw.get("python_code")
+    if (not isinstance(code, str) or not code.strip()) and raw.get("tool") in {"python", "python.run", "code"}:
+        code = raw.get("code")
+    if not isinstance(code, str) or not code.strip():
+        return None
+    purpose = raw.get("purpose") or raw.get("目的") or raw.get("note") or "自由分析"
+    if not isinstance(purpose, str) or not purpose.strip():
+        purpose = "自由分析"
+    return code.strip(), purpose.strip()[:120]
+
+
+def _code_output(result):
+    parts = []
+    if (result.get("stdout") or "").strip():
+        parts.append(result["stdout"].strip())
+    if (result.get("stderr") or "").strip():
+        parts.append("[stderr]\n" + result["stderr"].strip())
+    files = result.get("files") or []
+    if files:
+        parts.append("[生成文件] " + "、".join(
+            f"{item['name']}（{item.get('size', 0)} 字节）" for item in files[:8]))
+    return "\n\n".join(parts) or "（代码运行完成，无标准输出）"
+
+
+def code_trace_step(code, purpose, result, index):
+    status = "ok" if result.get("status") == "ok" else result.get("status", "error")
+    detail = f"自由编写并运行 Python（第 {index} 次）· {purpose}；退出码 {result.get('exit_code')}，用时 {result.get('duration_ms', 0)} ms"
+    if result.get("error"):
+        detail += "；" + str(result["error"])
+    step = {
+        "kind": "code",
+        "tool": "python.run",
+        "title": "自由编写 Python · " + purpose,
+        "args": {"round": index, "timeout_sec": CODE_TIMEOUT, "exit_code": result.get("exit_code")},
+        "detail": detail,
+        "code": code[:12000],
+        "output": _code_output(result)[:8000],
+        "status": "ok" if status == "ok" else "error",
+    }
+    if result.get("svg"):
+        step["svg"] = result["svg"]
+    return step
+
+
+def code_record(purpose, result, index):
+    """回传给模型的精简代码执行结果，避免把整段 SVG 或超长日志塞进上下文。"""
+    files = [{
+        "名称": item["name"], "字节": item.get("size", 0),
+        **({"内容": item.get("text", "")[:1500]} if item.get("text") else {}),
+    } for item in (result.get("files") or [])[:4]]
+    return {
+        "轮次": index,
+        "目的": purpose,
+        "状态": result.get("status"),
+        "退出码": result.get("exit_code"),
+        "标准输出": (result.get("stdout") or "")[:4000],
+        "标准错误": (result.get("stderr") or "")[:2000],
+        "错误": result.get("error") or "",
+        "生成文件": files,
+        "SVG已生成": bool(result.get("svg")),
+    }
+
+
 def generate(provider, step, case, history, report, *, require_verdict=False, rag_bundle=None,
              summaries=None, web_results=None):
-    ctx = context_for(case, step, history, report, rag_bundle=rag_bundle, summaries=summaries,
-                      web_results=web_results)
-    reset_reasoning()
-    raw = chat(provider, system_prompt(step["role"], step["action"], verdict=require_verdict), ctx)
+    base_ctx = context_for(case, step, history, report, rag_bundle=rag_bundle, summaries=summaries,
+                           web_results=web_results)
+    code_steps, code_records = [], []
+    raw = None
+    for attempt in range(MAX_CODE_ROUNDS + 1):
+        ctx = base_ctx if not code_records else {**base_ctx, "代码执行记录": code_records}
+        reset_reasoning()
+        raw = chat(provider, system_prompt(step["role"], step["action"], verdict=require_verdict), ctx)
+        request = python_request(raw)
+        if request is None:
+            break
+        if attempt >= MAX_CODE_ROUNDS:
+            raise ProviderError(f"模型连续请求执行代码超过上限（{MAX_CODE_ROUNDS} 次），请重试本轮。")
+        code, purpose = request
+        try:
+            result = run_python(code, ctx, timeout=CODE_TIMEOUT)
+        except (ValueError, OSError) as exc:
+            result = {"status": "error", "exit_code": None, "stdout": "", "stderr": str(exc),
+                      "duration_ms": 0, "files": [], "svg": "", "error": str(exc)}
+        code_steps.append(code_trace_step(code, purpose, result, len(code_steps) + 1))
+        code_records.append(code_record(purpose, result, len(code_steps)))
     reasoning = last_reasoning()
     required = {"topic", "speech", "refs", "laws", "reply"}
     # 多出的键（模型偶尔附加解释字段）忽略即可，缺少必需键才视为结构错误。
@@ -440,4 +529,6 @@ def generate(provider, step, case, history, report, *, require_verdict=False, ra
         event[field] = combined
     if require_verdict:
         event["verdict"] = validate_verdict(raw.get("verdict"), valid_refs, set(ctx["条文"]))
+    if code_steps:
+        event["code_steps"] = code_steps
     return event

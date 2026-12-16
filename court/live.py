@@ -458,6 +458,9 @@ class Room:
                 if thinking:
                     steps.insert(0, {"kind": "reasoning", "title": "模型思考链（DeepSeek）",
                                      "detail": thinking, "status": "ok"})
+                code_steps = message.pop("code_steps", [])
+                if code_steps:
+                    steps.extend(code_steps)
                 message["trace"] = steps
                 origin = "model"
                 if not message["reply"] and step["action"]!="open":

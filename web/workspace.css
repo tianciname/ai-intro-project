@@ -840,3 +840,9 @@ button.inspector-button.current { box-shadow: 0 2px 8px rgba(30, 42, 90, .1); }
   .case-row .case-icon { display: none; }
   .result-hero { padding: 1.1rem; }
 }
+
+/* 角色自由 Python 工具轨迹 */
+.trace-output pre { background: #f2f3fb; border: 1px solid #e2e5f5; color: #293247; }
+.trace-chart { margin-top: .4rem; max-width: 540px; }
+.trace-chart .chart-figure { margin-top: .2rem; }
+.trace-chart .chart-img { max-width: 100%; }

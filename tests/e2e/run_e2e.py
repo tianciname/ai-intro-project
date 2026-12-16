@@ -136,9 +136,11 @@ def main():
         s, h, body = anon.get("/")
         assert s == 200 and "听讼" in body
         for asset in ("/static/workspace.css", "/static/workspace.js", "/static/mark.svg"):
-            s2, _, _ = anon.get(asset)
+            s2, _, content = anon.get(asset)
             assert s2 == 200, asset
-        R.ok("C01", "首页与静态资源 200")
+            if asset.endswith("workspace.js"):
+                assert "trace-output" in content and "代码运行生成的图表" in content, "自由代码轨迹展示未部署"
+        R.ok("C01", "首页与静态资源 200（含自由代码轨迹前端展示）")
     call("C01", c01)
 
     def c02():

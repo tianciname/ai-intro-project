@@ -742,6 +742,13 @@ function traceView(trace) {
     if (step.code) {
       body.push(el("details", {class: "trace-code"}, el("summary", {}, "查看执行的 Python 脚本"), el("pre", {}, step.code)));
     }
+    if (step.output) {
+      body.push(el("details", {class: "trace-code trace-output", open: step.status && step.status !== "ok" ? "" : null},
+        el("summary", {}, "查看运行输出"), el("pre", {}, step.output)));
+    }
+    if (step.svg) {
+      body.push(el("div", {class: "trace-chart"}, chartFigure(step.svg, "代码运行生成的图表")));
+    }
     const head = el("div", {class: "trace-head"},
       el("span", {class: "trace-badge"}, traceIcons[step.kind] || "·"),
       el("strong", {}, step.title || step.tool || "步骤"),
