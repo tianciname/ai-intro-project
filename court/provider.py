@@ -199,6 +199,54 @@ def law_text(code, occurred=None):
     return text
 
 
+def law_display(code):
+    entry = LAWS.get(code)
+    if not entry:
+        return None
+    title = str(entry.get("title", "")).strip("《》")
+    number = entry.get("number")
+    return f"《{title}》第{number}条" if number else f"《{title}》"
+
+
+def display_code(code, materials):
+    if code in materials:
+        name = str(materials[code]).strip("《》")
+        return f"《{name}》"
+    return law_display(code)
+
+
+def naturalize_text(value, materials):
+    """把旧习惯里的内部编号换成材料名、法律名称和条号，保证用户看到的是人话。"""
+    if not isinstance(value, str):
+        return value
+    text = plain_outcomes(value)
+
+    def replace(match):
+        return display_code(match.group(1), materials) or match.group(0)
+
+    text = re.sub(r"《\s*([ACPZL]\d+|E93|E\d+)\s*》", replace, text)
+    return re.sub(r"(?<![A-Za-z0-9])([ACPZL]\d+|E93|E\d+)(?![0-9A-Za-z])", replace, text)
+
+
+def infer_citations(text, ctx, materials):
+    """模型在正文说了具体名称却漏填 refs/laws 时，自动补上对应的内部代码。"""
+    refs, laws = [], []
+    for material_id, name in materials.items():
+        clean = str(name).strip("《》 ")
+        stem = re.sub(r"\.[A-Za-z0-9]{1,6}$", "", clean)
+        if (clean and clean in text) or (len(stem) >= 2 and stem in text):
+            refs.append(material_id)
+    for code in ctx.get("条文") or {}:
+        entry = LAWS.get(code)
+        if not entry:
+            continue
+        title = str(entry.get("title", "")).strip("《》")
+        number = str(entry.get("number", ""))
+        if title and number and title in text and re.search(r"第\s*" + re.escape(number) + r"\s*条", text):
+            laws.append(code)
+    return refs, laws
+
+
 def clock(milliseconds):
     seconds = int(milliseconds // 1000)
     return f"{seconds // 60:02d}:{seconds % 60:02d}"
@@ -345,13 +393,14 @@ def clean_points(raw, content):
 SUMMARY_INSTRUCTION = (
     "你是庭审记录员，不是裁判。把同一次庭审的两个阶段分别整理成中性小结，供法官后续评议使用。"
     "只保留：双方明确主张、承认或否认的事实；关键金额、日期、履行行为；"
-    "已经提交并质证的材料编号；仍未查明或需要补证的问题。"
+    "已经提交并质证的具体材料名称；仍未查明或需要补证的问题。"
     "不要评价证据真伪或强弱，不要预测判决，不要添加发言中没有的事实。"
+    "正文提到材料时写《材料名称》，不要出现 E01、C667 等内部编号。"
     "返回 JSON：{\"investigation\":{\"summary\":\"法庭调查阶段 180 至 400 字小结\","
     "\"points\":[\"按发言次序的 2 至 5 条要点\"]},"
     "\"debate\":{\"summary\":\"法庭辩论阶段 180 至 400 字小结\","
     "\"points\":[\"按发言次序的 2 至 5 条要点\"]}}。"
-    "每条要点注明相关证据编号（如有）；某阶段没有实质发言时，summary 写“本阶段没有形成可记录的实质发言。”，points 为空数组。"
+    "某阶段没有实质发言时，summary 写“本阶段没有形成可记录的实质发言。”，points 为空数组。"
 )
 
 
@@ -372,9 +421,7 @@ def _local_summary(events):
         sentence = split_points(event["content"], 1)
         if not sentence:
             continue
-        refs = [ref for ref in event.get("refs", []) if isinstance(ref, str)]
-        suffix = f"（材料 {'、'.join(refs)}）" if refs and not any(ref in sentence[0] for ref in refs) else ""
-        points.append(f"{labels.get(event.get('role'), event.get('role', '发言'))}：{sentence[0][:100]}{suffix}")
+        points.append(f"{labels.get(event.get('role'), event.get('role', '发言'))}：{sentence[0][:100]}")
     summary = "；".join(points)[:900] or "本阶段没有形成可记录的实质发言。"
     return {"summary": summary, "points": points, "source": "rules"}
 
@@ -513,9 +560,10 @@ def _turn_event(raw, ctx, history, require_verdict, reasoning, code_steps):
         raise ProviderError("模型缺少有效的发言正文。")
     # 模型偶尔把回应序号写进正文开头，序号已单列，正文里去掉。
     content = re.sub(r"^\s*#\s*\d+\s*[，,。:：]?\s*", "", content)
-    content = plain_outcomes(content)
-    if re.search(r"第\s*[一二三四五六七八九十百千万零〇两0-9]+\s*条(?!发言)|<think>|https?://", content, re.I):
-        raise ProviderError("模型未遵守引文格式，已阻止该发言。请重试。")
+    if re.search(r"<think>|https?://", content, re.I):
+        raise ProviderError("模型未遵守发言格式（不能包含网址或内部标记），已阻止该发言。请重试。")
+    materials = {item["编号"]: item["名称"] for item in ctx.get("材料") or []}
+    spoken = naturalize_text(content.strip(), materials)
     valid_refs = {item["编号"] for item in ctx["材料"]}
     topics = ctx["争点"]
     topic = topic_key(raw.get("topic"), topics)
@@ -524,30 +572,38 @@ def _turn_event(raw, ctx, history, require_verdict, reasoning, code_steps):
         raise ProviderError("模型没有选择本案允许的争点，请重试。")
     if reply is not None and (type(reply) is not int or not 1 <= reply <= len(history)):
         raise ProviderError("模型回应了不存在的发言，已拦截。")
-    event = dict(content=content.strip(), topic=topic, reply=reply,
-                 points=[plain_outcomes(item) for item in clean_points(raw.get("points"), content)])
+    points = [naturalize_text(item, materials) for item in clean_points(raw.get("points"), content)]
+    event = dict(content=spoken, topic=topic, reply=reply, points=points)
     basis = raw.get("basis", "")
     if isinstance(basis, str) and basis.strip() and len(basis) <= 600:
-        event["analysis_summary"] = basis.strip()
+        event["analysis_summary"] = naturalize_text(basis.strip(), materials)
     if reasoning:
         # 模型返回的思考链（如 DeepSeek reasoning_content）只用于界面展示，不回灌历史上下文。
         event["thinking"] = reasoning[:2000]
-    for field, label, valid, pattern in [
-            ("refs", "证据", valid_refs, r"E\d+(?!\d)"),
-            ("laws", "法条", set(ctx["条文"]), r"(?:[ACPZL]\d+|E93)(?!\d)")]:
+    inferred_refs, inferred_laws = infer_citations(spoken, ctx, materials)
+    for field, label, valid, pattern, inferred in [
+            ("refs", "证据", valid_refs, r"E\d+(?!\d)", inferred_refs),
+            ("laws", "法条", set(ctx["条文"]), r"(?:[ACPZL]\d+|E93)(?!\d)", inferred_laws)]:
         values = raw.get(field, [])
         if not isinstance(values, list) or any(not isinstance(v, str) for v in values):
             raise ProviderError("引用结构有误，请重试。")
         found = re.findall(pattern, content)
         if field == "refs":
-            found = [x for x in found if x != "E93"]
-        combined = list(dict.fromkeys(values + found))
+            found = [x for x in found if x != "E93" or x in valid_refs]
+        combined = list(dict.fromkeys(values + found + list(inferred)))
         invalid = sorted(set(combined) - valid)
         if invalid:
             raise ProviderError(f"模型引用了案卷外的{label}（{'、'.join(invalid[:8])}），已拦截。可重试。")
         event[field] = combined
     if require_verdict:
-        event["verdict"] = validate_verdict(raw.get("verdict"), valid_refs, set(ctx["条文"]))
+        verdict = validate_verdict(raw.get("verdict"), valid_refs, set(ctx["条文"]))
+        for item in verdict:
+            item["claim"] = naturalize_text(item["claim"], materials)
+            item["reason"] = naturalize_text(item["reason"], materials)
+            for element in item.get("elements", []):
+                element["name"] = naturalize_text(element["name"], materials)
+                element["note"] = naturalize_text(element["note"], materials)
+        event["verdict"] = verdict
     if code_steps:
         event["code_steps"] = code_steps
     return event
@@ -560,9 +616,10 @@ def _repair_note(message, ctx):
     topics = "、".join(ctx.get("争点") or {})
     return ("上一次输出未通过程序校验：" + message +
             " 请重新输出完整 JSON，必须包含 topic、speech、refs、laws、reply 五个字段；"
-            f"topic 只能取：{topics or '无'}；refs 与 speech 只能出现这些证据编号：{refs or '无'}；"
-            f"laws 与 speech 只能出现这些法条代码：{laws or '无'}；"
-            "不要在正文写具体条文序号、案卷外编号或网址。")
+            f"topic 只能取：{topics or '无'}；refs 填这些材料编号：{refs or '无'}；"
+            f"laws 填这些法条代码：{laws or '无'}。"
+            "speech 正文要像自然说话：引用材料写《材料名称》，引用法律写《法律名称》第X条；"
+            "禁止在正文出现 E01、C667 等内部编号或网址，避免编造清单外的材料与法条。")
 
 
 def generate(provider, step, case, history, report, *, require_verdict=False, rag_bundle=None,

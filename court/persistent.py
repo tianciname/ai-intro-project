@@ -1,4 +1,5 @@
 """Store each completed turn before advancing the public revision."""
+import copy
 import threading
 import time
 from uuid import uuid4
@@ -9,7 +10,7 @@ from psycopg.types.json import Jsonb
 from pydantic import Field
 
 from .accounts import current_user
-from .live import Move, Room, schedule
+from .live import HUMAN_ROLES, Move, Room, schedule
 from .hearing import simulate
 from .provider import Provider, ProviderError, TurnCancelled, generate
 from .prompts import skill_versions
@@ -47,7 +48,8 @@ class StartRun(Input):
     rounds: int | None = Field(default=None, ge=1, le=4)
     use_model: bool = True
     consent: bool = False
-    seats: list[Literal["p_lawyer", "d_lawyer", "p", "d"]] = Field(default_factory=list, max_length=4)
+    seats: list[Literal["p_lawyer", "d_lawyer", "p", "d", "judge", "witness", "expert"]] = Field(default_factory=list, max_length=7)
+    all_ai: bool = False
     early_stop: bool = True
     swap_order: bool = False
     web_search: bool = False
@@ -67,6 +69,12 @@ class ForkRun(Input):
     value: str = Field(min_length=1, max_length=3000)
 
 
+class BranchRun(Input):
+    event_seq: int = Field(ge=1)
+    mode: Literal["continue", "rewrite"]
+    value: str = Field(default="", max_length=3000)
+
+
 def model_id(use_model):
     if not use_model:
         raise HTTPException(422, "正式庭审必须使用 DeepSeek 或已配置的自研模型。")
@@ -77,7 +85,7 @@ def model_id(use_model):
 
 
 def snapshot(room, versions):
-    return {
+    return copy.deepcopy({
         "docket": room.case.model_dump(mode="json"), "seat": room.seat,
         "seats": list(room.human_seats), "plan": room.plan, "events": room.events,
         "revision": room.index, "result": room.final, "material_versions": versions,
@@ -89,7 +97,7 @@ def snapshot(room, versions):
         "code_network": room.code_network, "case_id": room.case_id,
         "converged": room.converged, "stale_debate_turns": room.stale_debate_turns,
         "skills": skill_versions(),
-    }
+    })
 
 
 def restore(run_id, data):
@@ -132,11 +140,56 @@ def save_snapshot(db, run_id, data):
     db.execute("INSERT INTO court_checkpoints VALUES (%s,%s,%s)", (run_id, data["revision"], Jsonb(data)))
 
 
-def dry_view(room, run):
-    return {
+def copy_checkpoints(db, source_id, target_id, before_revision):
+    """把分支之前的检查点一并带入新对话，保证每个历史节点仍可继续或改写。"""
+    db.execute("""
+        INSERT INTO court_checkpoints (run_id, revision, snapshot)
+        SELECT %s, revision, snapshot FROM court_checkpoints
+        WHERE run_id=%s AND revision < %s ORDER BY revision
+    """, (target_id, source_id, before_revision))
+
+
+def node_map(db, run_id, events):
+    """为每条消息标出它所在的检查点，以及能否从该节点继续或改写。"""
+    rows = db.execute(
+        "SELECT revision,snapshot FROM court_checkpoints WHERE run_id=%s ORDER BY revision",
+        (run_id,),
+    ).fetchall()
+    snapshots = {row["revision"]: row["snapshot"] for row in rows}
+    first_revision = {}
+    for revision in sorted(snapshots):
+        for event in snapshots[revision].get("events") or []:
+            first_revision.setdefault(event.get("seq"), revision)
+    nodes = []
+    for event in events:
+        after = first_revision.get(event.get("seq"))
+        before = after - 1 if after is not None and after > 0 else None
+        can_rewrite = False
+        if (before is not None and before in snapshots and after in snapshots
+                and not event.get("procedural") and event.get("role") != "clerk"):
+            past = snapshots[before]
+            step = past["plan"][past["revision"]] if past["revision"] < len(past["plan"]) else None
+            if step and step["role"] == event.get("role") and step["phase"] == event.get("phase"):
+                can_rewrite = True
+        can_continue = False
+        if after is not None and after in snapshots:
+            current = snapshots[after]
+            can_continue = current.get("result") is None and current["revision"] < len(current["plan"])
+        nodes.append({
+            "seq": event.get("seq"), "after_revision": after, "before_revision": before,
+            "can_rewrite": can_rewrite, "can_continue": can_continue,
+        })
+    return nodes
+
+
+def dry_view(room, run, db=None):
+    data = {
         **room.view(), "model_id": run["model_id"], "parent_id": run["parent_id"],
         "fork_revision": run["fork_revision"], "change": run["change"],
     }
+    if db is not None:
+        data["nodes"] = node_map(db, run["id"], data["events"])
+    return data
 
 
 @router.post("", status_code=201)
@@ -151,9 +204,14 @@ def start_run(case_id: str, data: StartRun, user=Depends(current_user)):
         roles = [role for role in ("witness", "expert") if role in categories]
         adaptive = data.rounds is None
         limit = None if adaptive else data.rounds
-        human_seats = list(dict.fromkeys(data.seats)) if data.seats else (
-            [case["seat"]] if case["seat"] != "court" else [])
-        primary_seat = human_seats[0] if human_seats else case["seat"]
+        if data.seats:
+            human_seats = [role for role in dict.fromkeys(data.seats) if role in HUMAN_ROLES]
+        elif data.all_ai:
+            human_seats = []
+        else:
+            human_seats = [case["seat"]] if case["seat"] != "court" else []
+        primary_seat = human_seats[0] if human_seats else (
+            "court" if data.all_ai else case["seat"])
         room = Room(docket, primary_seat, schedule(1 if adaptive else limit, roles, swap_order=data.swap_order),
                     adaptive=adaptive, max_rounds=limit, early_stop=data.early_stop,
                     swap_order=data.swap_order, web_search=data.web_search,
@@ -167,7 +225,7 @@ def start_run(case_id: str, data: StartRun, user=Depends(current_user)):
         run = db.execute("INSERT INTO court_runs (id,case_id,model_id) VALUES (%s,%s,%s) RETURNING *",
                          (room.id, case_id, selected_model)).fetchone()
         save_snapshot(db, room.id, snapshot(room, versions))
-    return dry_view(room, run)
+        return dry_view(room, run, db)
 
 
 @router.get("/{run_id}")
@@ -176,7 +234,7 @@ def read_run(case_id: str, run_id: str, user=Depends(current_user)):
         require_case(db, case_id, user["id"])
         run = require_run(db, case_id, run_id)
         current = get_snapshot(db, run_id, run["current_revision"])
-    return dry_view(restore(run_id, current), run)
+        return dry_view(restore(run_id, current), run, db)
 
 
 @router.post("/{run_id}/verdict")
@@ -190,7 +248,7 @@ def publish_saved_verdict(case_id: str, run_id: str, user=Depends(current_user))
         if not current["result"]:
             raise HTTPException(409, "请完成庭审再公布模拟判决。")
         if current["result"].get("verdict"):
-            return dry_view(restore(run_id, current), run)
+            return dry_view(restore(run_id, current), run, db)
         if run["model_id"] == "local" or model_id(True) != run["model_id"]:
             raise HTTPException(409, "请恢复原庭审的模型配置，或新开一场模型庭审。")
         before = get_snapshot(db, run_id, revision - 1)
@@ -215,7 +273,7 @@ def publish_saved_verdict(case_id: str, run_id: str, user=Depends(current_user))
             result["verdict_statement"] = speech["content"]
             db.execute("UPDATE court_checkpoints SET snapshot=%s WHERE run_id=%s AND revision=%s",
                        (Jsonb(current), run_id, revision))
-    return dry_view(restore(run_id, current), run)
+        return dry_view(restore(run_id, current), run, db)
 
 
 @router.get("/{run_id}/checkpoints/{revision}")
@@ -305,7 +363,7 @@ def advance_run(case_id: str, run_id: str, data: RunMove, user=Depends(current_u
         if not claimed:
             raise HTTPException(409, "该回合已由另一个请求完成。")
         save_snapshot(db, run_id, snapshot(room, before["material_versions"]))
-    return dry_view(room, run)
+        return dry_view(room, run, db)
 
 
 @router.post("/{run_id}/fork", status_code=201)
@@ -373,7 +431,89 @@ def fork_run(case_id: str, run_id: str, data: ForkRun, user=Depends(current_user
         save_snapshot(db, child_id, first_snapshot)
         if room.index != save_revision:
             save_snapshot(db, child_id, snapshot(room, versions))
-    return dry_view(room, child)
+        return dry_view(room, child, db)
+
+
+@router.post("/{run_id}/branch", status_code=201)
+def branch_run(case_id: str, run_id: str, data: BranchRun, user=Depends(current_user)):
+    """像代码分支一样，从任意一条消息开启新对话，或改写该条发言后再继续。"""
+    with database() as db:
+        require_case(db, case_id, user["id"], lock=True)
+        parent = require_run(db, case_id, run_id)
+        if parent["model_id"] == "local":
+            raise HTTPException(409, "这段记录使用旧流程。请先新建一段对话。")
+        if model_id(True) != parent["model_id"]:
+            raise HTTPException(409, "分支需使用原对话的模型。请恢复模型配置后重试。")
+        rows = db.execute(
+            "SELECT revision,snapshot FROM court_checkpoints WHERE run_id=%s ORDER BY revision",
+            (run_id,),
+        ).fetchall()
+        snapshots = {row["revision"]: row["snapshot"] for row in rows}
+        current = get_snapshot(db, run_id, parent["current_revision"])
+        event = next((item for item in current.get("events", []) if item.get("seq") == data.event_seq), None)
+        if event is None:
+            raise HTTPException(404, "未找到这条发言。")
+        after = next((revision for revision in sorted(snapshots)
+                      if any(item.get("seq") == data.event_seq for item in snapshots[revision].get("events", []))), None)
+        if after is None:
+            raise HTTPException(404, "未找到这条发言对应的节点。")
+        after_snapshot = snapshots[after]
+        if data.mode == "continue":
+            if after_snapshot.get("result") is not None or after_snapshot["revision"] >= len(after_snapshot["plan"]):
+                raise HTTPException(422, "这是这段对话的最后一步，后面没有可继续的环节了。")
+            child_id = uuid4().hex
+            change = {"mode": "continue", "event_seq": data.event_seq, "revision": after,
+                      "role": event.get("role", ""), "phase": event.get("phase", "")}
+            child = db.execute("""
+                INSERT INTO court_runs (id,case_id,parent_id,fork_revision,change,model_id,current_revision)
+                VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *
+            """, (child_id, case_id, run_id, after, Jsonb(change), parent["model_id"], after)).fetchone()
+            copy_checkpoints(db, run_id, child_id, after)
+            save_snapshot(db, child_id, after_snapshot)
+            return dry_view(restore(child_id, after_snapshot), child, db)
+        if not data.value.strip():
+            raise HTTPException(422, "请填写改写后的发言。")
+        if event.get("procedural") or event.get("role") == "clerk":
+            raise HTTPException(422, "这是程序记录，不能改写；可以从这条新建分支。")
+        before_revision = after - 1
+        if before_revision < 0 or before_revision not in snapshots:
+            raise HTTPException(422, "这条发言之前没有可用的节点。")
+        before = snapshots[before_revision]
+        child_id = uuid4().hex
+        room = restore(child_id, before)
+        step = room.view()["next"]
+        if not step or step["role"] != event.get("role") or step["phase"] != event.get("phase"):
+            raise HTTPException(422, "这条消息不在可改写的发言节点上。")
+        versions = dict(before["material_versions"])
+        original_seats = list(room.human_seats)
+        original_seat = room.seat
+        first_snapshot = snapshot(room, versions)
+        save_revision = room.index
+        if step["role"] not in room.human_seats:
+            room.human_seats.append(step["role"])
+        try:
+            room.advance(Move(revision=room.index, speech=data.value),
+                         moderator=Provider(server=True) if room.adaptive else None,
+                         require_model=True)
+        except ProviderError as exc:
+            raise HTTPException(502, str(exc)) from None
+        room.human_seats = original_seats
+        room.seat = original_seat
+        if room.final:
+            room.final["seats"] = list(original_seats)
+            room.final["seat"] = original_seat
+        change = {"mode": "rewrite", "event_seq": data.event_seq, "revision": save_revision,
+                  "role": event.get("role", ""), "phase": event.get("phase", ""),
+                  "value": data.value, "source_excerpt": str(event.get("content", ""))[:120]}
+        child = db.execute("""
+            INSERT INTO court_runs (id,case_id,parent_id,fork_revision,change,model_id,current_revision)
+            VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *
+        """, (child_id, case_id, run_id, save_revision, Jsonb(change), parent["model_id"], room.index)).fetchone()
+        copy_checkpoints(db, run_id, child_id, save_revision)
+        save_snapshot(db, child_id, first_snapshot)
+        if room.index != save_revision:
+            save_snapshot(db, child_id, snapshot(room, versions))
+        return dry_view(room, child, db)
 
 
 @router.get("/{run_id}/compare")

@@ -249,7 +249,7 @@ class ModelIntegration(unittest.TestCase):
         state = start(Start(docket=EXAMPLES[0], seat="court", rounds=1))
         response = dict(speech="请核对借款。", topic="agreement", refs=[], laws=[], reply=None)
         try:
-            for change in ({"speech":"参见 E99"}, {"refs":["E99"]}, {"laws":["C999"]}, {"speech":"第八十八条"},
+            for change in ({"speech":"参见 E99"}, {"refs":["E99"]}, {"laws":["C999"]},
                            {"topic":"creation"}, {"reply":99}, {"speech":"<think>todo</think>"}, {"speech":""}):
                 with patch("court.provider.chat", return_value=response | change):
                     with self.assertRaises(HTTPException) as err:

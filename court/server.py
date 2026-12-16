@@ -124,7 +124,7 @@ def demo():
 def configuration():
     law_retriever = get_law_retriever()
     return {**catalog(), "manifest":load_data("manifest.json"),
-            "roles": ROLES | {"witness": "证人", "expert": "鉴定人"}, "phases": PHASES, "examples": EXAMPLES, "model": model.config(),
+            "roles": ROLES | {"witness": "证人", "expert": "专家辅助人"}, "phases": PHASES, "examples": EXAMPLES, "model": model.config(),
             "rag": {"mode": law_retriever.index.mode, "law_count": len(LAWS), "law_corpus": len(law_retriever.records),
                     "chunk_threshold": 800},
             "ocr": ocr.available(), "public": [

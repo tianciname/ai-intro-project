@@ -20,13 +20,14 @@ from .schemas import Docket, Input, Evidence
 
 router = APIRouter(prefix="/api")
 
-HumanSeat = Literal["p_lawyer", "d_lawyer", "p", "d"]
+HUMAN_ROLES = ("p_lawyer", "d_lawyer", "p", "d", "judge", "witness", "expert")
+HumanSeat = Literal["p_lawyer", "d_lawyer", "p", "d", "judge", "witness", "expert"]
 
 
 class Start(Input):
     docket: Docket
-    seat: Literal["p_lawyer", "d_lawyer", "p", "d", "court"] = "p_lawyer"
-    seats: list[HumanSeat] = Field(default_factory=list, max_length=4)
+    seat: Literal["p_lawyer", "d_lawyer", "p", "d", "judge", "witness", "expert", "court"] = "p_lawyer"
+    seats: list[HumanSeat] = Field(default_factory=list, max_length=7)
     rounds: int = Field(default=2, ge=1, le=4)
     rag: bool = True
     early_stop: bool = True
@@ -259,7 +260,7 @@ class Room:
     def __post_init__(self):
         self.case = self.case.model_copy(update={"use_model":False})
         self.human_seats = [role for role in dict.fromkeys(self.human_seats)
-                            if role in ("p_lawyer", "d_lawyer", "p", "d")]
+                            if role in HUMAN_ROLES]
         if not self.human_seats and self.seat != "court":
             self.human_seats = [self.seat]
         if self.human_seats and self.seat not in self.human_seats:
@@ -378,9 +379,31 @@ class Room:
         if not move.speech:
             raise HTTPException(409, "轮到真人发言，请填写发言内容。")
         actor = step["role"]
-        side = actor[0]
         if move.reply and move.reply > len(self.events):
             raise HTTPException(422, "回应序号不在本轮记录中。")
+        reply = move.reply or len(self.events)
+        if actor in ("judge", "witness", "expert"):
+            if move.evidence:
+                raise HTTPException(422, "该角色不能当庭补交材料。")
+            if not set(move.refs) <= {e.id for e in self.case.evidence}:
+                raise HTTPException(422, "引用的材料没有登记。")
+            findings = simulate(self.case)["findings"]
+            if move.topic and not any(f["key"] == move.topic for f in findings):
+                raise HTTPException(422, "所选争点不在本案范围内。")
+            refs = list(dict.fromkeys(move.refs))
+            topic = move.topic
+            if not topic:
+                linked = {key for ev in self.case.evidence if ev.id in refs for key in ev.topics}
+                mentioned = {f["key"] for f in findings if re.search(TOPICS[f["key"]].cues, move.speech)}
+                if len(linked) == 1:
+                    topic = next(iter(linked))
+                elif len(mentioned) == 1:
+                    topic = next(iter(mentioned))
+                elif move.reply or step["action"] == "answer":
+                    prior = self.events[reply - 1] if 0 < reply <= len(self.events) else None
+                    topic = prior["topic"] if prior else None
+            return dict(content=move.speech, reply=reply, topic=topic or None, refs=refs, laws=[])
+        side = actor[0]
         data = self.case.model_dump()
         for ev in move.evidence:
             if ev.side != side:
@@ -399,11 +422,10 @@ class Room:
         try:
             candidate = Docket.model_validate(data)
         except ValidationError:
-            raise HTTPException(422, "请检查发言总长度、证据编号、争点与材料上限。") from None
+            raise HTTPException(422, "请检查发言总长度、争点与材料上限。") from None
         findings = simulate(candidate)["findings"]
         if move.topic and not any(f["key"]==move.topic for f in findings):
             raise HTTPException(422, "所选争点不在本案范围内。")
-        reply = move.reply or len(self.events)
         added = [e.id for e in move.evidence]
         refs = list(dict.fromkeys(move.refs + added))
         # 优先采纳明确选择。仅在证据或用词唯一指向某一争点时自动关联。
@@ -420,7 +442,8 @@ class Room:
         self.case = candidate
         if added:
             self.retriever.add_evidence([item for item in candidate.evidence if item.id in added])
-            self.clerk(f"{ROLES[actor]}补交了 {len(added)} 份材料，登记为 "+"、".join(added)+"。", step["phase"],added)
+            names = "、".join(f"《{item.name}》" for item in move.evidence)
+            self.clerk(f"{ROLES[actor]}补交了 {len(added)} 份材料：{names}。", step["phase"],added)
         return dict(content=move.speech, reply=reply, topic=topic or None, refs=refs, laws=[])
 
     def advance(self, move, moderator=None, auto_play=False, require_model=False,
@@ -506,18 +529,28 @@ class Room:
         if self.index == len(self.plan):
             r = simulate(self.case)
             review = self.events[-1]
-            verdict = review.get("verdict")
-            if verdict:
+            human_review = review["origin"] == "human"
+            verdict = None if human_review else review.get("verdict")
+            if human_review:
+                points = [review["content"]]
+                closing_content = review["content"]
+                closing_refs = list(review.get("refs", []))
+                closing_laws = list(review.get("laws", []))
+            elif verdict:
                 points = [f"{item['claim']}：{OUTCOME_CN.get(item['outcome'], '暂无法判断')}。" for item in verdict[:4]]
                 points.append("如不服本判决，可在判决书送达之日起十五日内向本院递交上诉状，并按对方当事人人数提出副本。")
+                closing_content = "".join(points)
+                closing_refs = list(dict.fromkeys(ref for item in verdict for ref in item.get("refs", [])))
+                closing_laws = list(dict.fromkeys(law for item in verdict for law in item.get("laws", [])))
             else:
                 points = [f"本庭宣判：{r['headline']}。",
                           "具体理由已记入评议，现予公开。",
                           "如不服本判决，可在判决书送达之日起十五日内提起上诉。"]
-            self.log("judge", "宣判", "local", content="".join(points), topic=None,
-                     refs=list(dict.fromkeys(ref for item in (verdict or []) for ref in item.get("refs", []))),
-                     laws=list(dict.fromkeys(law for item in (verdict or []) for law in item.get("laws", []))),
-                     reply=review["seq"], points=points, verdict=verdict)
+                closing_content = "".join(points)
+                closing_refs, closing_laws = [], []
+            self.log("judge", "宣判", "local", content=closing_content, topic=None,
+                     refs=closing_refs, laws=closing_laws, reply=review["seq"], points=points,
+                     verdict=verdict)
             self.clerk(f"已记录 {len(self.events)} 条发言及登记事项，案卷现有 {len(self.case.evidence)} 份材料。记录结束。","宣判")
             for f in r["findings"]:
                 relevant = [e for e in self.events if e["topic"]==f["key"] and not e.get("procedural")]
@@ -528,8 +561,8 @@ class Room:
             r.update(events=list(self.events), model_moves=sum(e["model"] for e in self.events),
                      closing=self.events[-2]["content"], seat=self.seat, seats=list(self.human_seats),
                      live=True, converged=self.converged, rag=self.rag_enabled,
-                     verdict_statement=self.events[-2]["content"])
-            if review["origin"] == "model":
+                     verdict_statement=review["content"] if human_review else self.events[-2]["content"])
+            if review["origin"] in ("model", "human"):
                 r["opinion"] = review["content"]
             if verdict:
                 r["verdict"] = verdict

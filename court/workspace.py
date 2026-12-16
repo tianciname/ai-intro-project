@@ -120,7 +120,13 @@ def get_case(case_id: str, user=Depends(current_user)):
         """, (case_id,)).fetchall()
         runs = db.execute("""
             SELECT r.id,r.parent_id,r.fork_revision,r.change,r.current_revision,r.model_id,r.created_at,
-                   (c.snapshot->>'result' IS NOT NULL) AS completed
+                   (c.snapshot->>'result' IS NOT NULL) AS completed,
+                   c.snapshot->'seats' AS seats, c.snapshot->>'seat' AS seat,
+                   jsonb_array_length(c.snapshot->'events') AS events,
+                   (c.snapshot->'plan'->r.current_revision)->>'role' AS next_role,
+                   (c.snapshot->'plan'->r.current_revision)->>'phase' AS next_phase,
+                   (c.snapshot->'plan'->r.current_revision)->>'action' AS next_action,
+                   c.snapshot->'adaptive' AS adaptive
             FROM court_runs r JOIN court_checkpoints c ON c.run_id=r.id AND c.revision=r.current_revision
             WHERE r.case_id=%s ORDER BY r.created_at DESC
         """, (case_id,)).fetchall()
@@ -143,7 +149,7 @@ def unlock_practice_supplement(case_id: str, user=Depends(current_user)):
             WHERE r.case_id=%s AND r.parent_id IS NULL AND c.snapshot->>'result' IS NOT NULL LIMIT 1
         """, (case_id,)).fetchone()
         if not done:
-            raise HTTPException(409, "请先完成一场原庭审，再解锁补充材料。")
+            raise HTTPException(409, "请先完成一段原对话，再解锁补充材料。")
         evidence = item["supplement"]
         docket = row["docket"]
         if not any(entry["id"] == evidence["id"] for entry in docket["evidence"]):

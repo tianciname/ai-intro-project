@@ -7,7 +7,7 @@ const mediaDialog = document.querySelector("#media-dialog");
 const stages = document.querySelector("#rail-stages");
 const railAccount = document.querySelector("#rail-account");
 const railNew = document.querySelector("#rail-new");
-const state = {user: null, config: null, case: null, run: null, inspector: "proofs", automation: null};
+const state = {user: null, config: null, case: null, run: null, sideTab: "proofs", automation: null};
 let mediaUrl, mediaRequest;
 
 function el(tag, attrs = {}, ...children) {
@@ -34,7 +34,7 @@ function screen(name, ...children) {
   main.dataset.screen = name;
   main.className = "screen " + name;
   main.replaceChildren(...children.filter(child => child !== null && child !== undefined));
-  if (name !== "hearing-screen") stages.replaceChildren();
+  if (name !== "chat-screen") stages.replaceChildren();
   if (reset) main.scrollTop = 0;
 }
 function anchorButton(title, work) { return button(title, work, "quiet"); }
@@ -101,27 +101,117 @@ function form(title, work, ...children) {
   node.addEventListener("submit", handler(event => work(new FormData(event.currentTarget))));
   return node;
 }
+function showDialog(className, ...children) {
+  const dialog = el("dialog", {class: "app-dialog " + className});
+  dialog.append(...children);
+  dialog.addEventListener("click", event => { if (event.target === dialog) dialog.close(); });
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  return dialog;
+}
+
+const roleFallback = {
+  judge: "审判长", p: "原告", d: "被告", p_lawyer: "原告代理人", d_lawyer: "被告代理人",
+  witness: "证人", expert: "专家辅助人", clerk: "书记员",
+};
+const roleLabel = role => state.config?.roles?.[role] || roleFallback[role] || role;
+const lawTitleNames = {
+  "民法典": "中华人民共和国民法典",
+  "民诉法解释": "最高人民法院关于适用《中华人民共和国民事诉讼法》的解释",
+  "民间借贷司法解释": "最高人民法院关于审理民间借贷案件适用法律若干问题的规定",
+  "民事诉讼证据规定": "最高人民法院关于民事诉讼证据的若干规定",
+  "著作权法": "中华人民共和国著作权法",
+};
+function lawTitle(value) {
+  const clean = String(value || "").replace(/^《|》$/g, "");
+  return "《" + (lawTitleNames[clean] || clean) + "》";
+}
+function lawLabel(code) {
+  const law = state.config?.laws?.[code];
+  if (!law) return code;
+  return lawTitle(law.title) + (law.number ? "第 " + law.number + " 条" : "");
+}
+function humanizeText(value, docket) {
+  let result = outcomeText(String(value || ""));
+  const names = Object.fromEntries((docket?.evidence || []).map(item => [item.id, item.name]));
+  result = result.replace(/《?\s*(E\d+)\s*》?/g, (match, id) => {
+    if (!names[id]) return match;
+    return "《" + String(names[id]).replace(/^《|》$/g, "") + "》";
+  });
+  const lawCodes = Object.keys(state.config?.laws || {}).sort((a, b) => b.length - a.length);
+  for (const code of lawCodes) {
+    const expression = new RegExp("(?<![A-Za-z0-9])" + code + "(?![0-9A-Za-z])", "g");
+    result = result.replace(expression, lawLabel(code));
+  }
+  return result;
+}
+function paragraphs(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return [];
+  let parts = raw.split(/\n+/).map(item => item.trim()).filter(Boolean);
+  if (parts.length === 1 && parts[0].length > 240) {
+    const sentences = parts[0].match(/[^。！？!?；;]+[。！？!?；;]?/g) || [parts[0]];
+    const chunks = [];
+    let buffer = "";
+    for (const sentence of sentences) {
+      if (buffer && (buffer + sentence).length > 180) {
+        chunks.push(buffer);
+        buffer = sentence;
+      } else {
+        buffer += sentence;
+      }
+    }
+    if (buffer) chunks.push(buffer);
+    parts = chunks;
+  }
+  return parts;
+}
+function mySeats(run) {
+  if (!run) return [];
+  if (Array.isArray(run.seats) && run.seats.length) return run.seats;
+  return run.seat && run.seat !== "court" ? [run.seat] : [];
+}
+function seatsText(seats) {
+  return seats.length ? "你扮演：" + seats.map(roleLabel).join("、") : "全部由 AI 演绎";
+}
+function branchLabel(change) {
+  if (!change) return "分支";
+  const role = change.role ? roleLabel(change.role) : "角色";
+  if (change.mode === "rewrite") return "改写" + role + "发言";
+  if (change.mode === "continue") return "从「" + (change.phase || "一条发言") + "」继续";
+  if (change.mode === "speech") return "修改" + role + "陈述";
+  if (change.mode === "add_evidence") return "补交材料";
+  if (change.mode === "exclude_evidence") return "排除材料";
+  return "新分支";
+}
+
 function navigation() {
-  const demo = el("a", {href: "/demo", class: "nav-link"}, "公开案例演示");
   if (!state.user) {
-    account.replaceChildren(demo);
+    account.replaceChildren();
     railNew.replaceChildren();
     railAccount.replaceChildren();
+    stages.replaceChildren();
     return;
   }
-  account.replaceChildren(button("我的案件", listCases, "nav-link active"), demo);
-  railNew.replaceChildren(button("＋ 新建案件", () => showCaseForm(), "rail-primary"));
+  account.replaceChildren(button("我的案件", listCases, "nav-link active"));
+  if (state.case) {
+    railNew.replaceChildren(button("＋ 新对话", () => openNewConversationDialog(), "rail-primary"));
+  } else {
+    railNew.replaceChildren(button("＋ 新建案件", () => showCaseForm(), "rail-primary"));
+  }
   const initial = (state.user.email || "我").slice(0, 1).toUpperCase();
   railAccount.replaceChildren(el("div", {class: "rail-user"},
     el("span", {class: "rail-avatar", "aria-hidden": "true"}, initial),
     el("div", {class: "rail-user-copy"}, el("small", {}, "当前账号"), el("strong", {}, state.user.email))),
     anchorButton("退出登录", async () => {
       await post("/api/account/logout");
-      state.user = state.case = state.run = null;
+      state.user = state.case = state.run = state.automation = null;
       showLogin();
     }));
 }
 function showLogin(register = false, reset = false) {
+  state.case = state.run = null;
   navigation();
   const fields = reset ? [] : [label("邮箱", field("email", "", "email", 254, "name@example.com"))];
   const password = field("password", "", "password", 128, register || reset ? "设置至少 12 位密码" : "输入密码");
@@ -142,20 +232,21 @@ function showLogin(register = false, reset = false) {
     await listCases();
   }, ...fields, label("密码", password), reset ? null : hint("密码至少 12 位字符。"));
   const section = panel("auth-form",
-    el("span", {class: "eyebrow"}, reset ? "账号安全" : register ? "注册账号" : "私有工作台"),
-    el("h1", {}, reset ? "重设密码" : register ? "创建你的工作台" : "登录工作台"),
-    text(reset ? "输入新密码后，旧会话将全部退出。" : "保存私有案卷，从上次进度继续。", "muted"),
+    el("span", {class: "eyebrow"}, reset ? "账号安全" : register ? "注册账号" : "对话式法庭"),
+    el("h1", {}, reset ? "重设密码" : register ? "创建你的工作台" : "登录听讼"),
+    text(reset ? "输入新密码后，旧会话将全部退出。" : "保存案件与材料，从任意一段对话继续。", "muted"),
     submit,
     actions(anchorButton(register || reset ? "返回登录" : "注册新账号", () => showLogin(!register && !reset)),
       !reset && !register ? anchorButton("忘记密码？", showForgot) : null));
   screen("auth-screen", el("div", {class: "auth-layout"},
     el("section", {class: "auth-hero"}, el("div", {class: "hero-copy"},
-      el("span", {class: "hero-badge"}, "听讼 · 模拟法庭"),
-      el("h2", {}, "把庭审先走一遍"),
-      text("带着自己的陈述和证据，听法官与双方如何交锋，再看看补充材料能否改变结果。"),
-      el("a", {class: "hero-demo-link", href: "/demo"}, "不想登录？先看公开案例演示 →")),
+      el("span", {class: "hero-badge"}, "听讼 · 对话式法庭"),
+      el("h2", {}, "把法庭变成一场可以回看的对话"),
+      text("导入案卷，让智能体分别扮演法官、当事人和代理人展开交锋。你可以旁听，也可以随时接过任意角色自己说。")),
       el("ul", {class: "hero-steps"},
-        ...[["整理案卷", "上传材料、核对证据、标注出处"], ["旁听攻防", "法官主持，双方分条陈述与质证"], ["对比补证", "反事实推演，看看结果如何变化"]].map(([title, note]) =>
+        ...[["整理案卷", "右侧栏放材料，发言时直接调出图片、音频和文件"],
+            ["开始对话", "选择你要扮演的角色，AI 扮演其余角色"],
+            ["任意节点分支", "改写某句发言或从某个节点继续，另开一段对话"]].map(([title, note]) =>
           el("li", {}, el("strong", {}, title), el("span", {}, note))))),
     section));
 }
@@ -166,45 +257,34 @@ function showForgot() {
   }, label("邮箱", field("email", "", "email", 254))), button("返回登录", () => showLogin())));
 }
 async function listCases() {
+  state.case = state.run = state.automation = null;
   navigation();
   const [cases, templates] = await Promise.all([api("/api/cases"), api("/api/cases/practice")]);
-  state.case = state.run = null;
-  const published = state.config.public.find(item => item.id === "BJ23");
-  const sampleAssets = published ? Object.values(published.attachments || {}).flat().slice(0, 2) : [];
-  const finished = cases.reduce((total, item) => total + (Number(item.runs) || 0), 0);
+  const totalConversations = cases.reduce((total, item) => total + (Number(item.runs) || 0), 0);
   screen("dashboard",
-    heading("我的案件", "整理陈述与证据、预演双方庭审，看看哪些材料会改变模拟结果。",
+    heading("我的案件", "每个案件都可以展开多段对话：选择不同角色，或从任意节点分出新的分支。",
       button("＋ 新建案件", () => showCaseForm(), "primary")),
     el("section", {class: "saved-cases", "aria-label": "已保存案卷"},
       el("div", {class: "section-heading"}, el("h2", {}, "已保存案卷"),
-        el("span", {class: "count-pill"}, cases.length + " 个案卷"),
-        el("span", {class: "count-pill"}, finished + " 场庭审记录")),
+        el("span", {class: "count-pill"}, cases.length + " 个案件"),
+        el("span", {class: "count-pill"}, totalConversations + " 段对话")),
       panel("case-list", ...(cases.length ? cases.map(item => el("article", {class: "case-row"},
         el("div", {class: "case-icon", "aria-hidden": "true"}, "卷"),
         el("div", {class: "case-name"}, el("h3", {}, item.title),
-          el("div", {class: "meta"}, tag(kindNames[item.kind] || "民事争议"), tag("我是" + sideName(item.seat)),
-            item.runs ? el("span", {class: "meta-dot"}, "已有 " + item.runs + " 场庭审记录") : el("span", {class: "meta-dot"}, "尚未开庭"))),
-        button("进入案卷", () => openCase(item.id), "secondary"))) :
+          el("div", {class: "meta"}, tag(kindNames[item.kind] || "民事争议"), tag("主要立场：" + sideName(item.seat)),
+            item.runs ? el("span", {class: "meta-dot"}, "有 " + item.runs + " 段对话") : el("span", {class: "meta-dot"}, "还没有对话"))),
+        button("进入对话", () => openCase(item.id), "secondary"))) :
         [text("还没有案卷。可以新建案件，或从下方体验案例开始。", "empty-state")]))),
     el("section", {class: "practice-section", "aria-label": "体验案例"},
-      el("div", {class: "section-heading"}, el("h2", {}, "体验案例"), text("内置双方陈述与证据材料，创建后可直接开庭预演。", "muted")),
+      el("div", {class: "section-heading"}, el("h2", {}, "体验案例"), text("内置案卷和材料，创建后选择角色就能开始一段对话。", "muted")),
       el("div", {class: "practice-grid"}, ...templates.map((item, index) => panel("practice-card",
         el("div", {class: "practice-top"}, el("span", {class: "practice-index"}, String(index + 1).padStart(2, "0")),
-          tag(item.label, "green"), el("span", {class: "meta"}, "我是" + sideName(item.seat))),
+          tag(item.label, "green"), el("span", {class: "meta"}, "主要立场：" + sideName(item.seat))),
         el("h3", {}, item.question), text(item.summary, "muted"),
         button("创建此案卷", async () => {
           const result = await post("/api/cases/practice/" + item.key);
           await openCase(result.id);
-        }, "secondary"))))),
-    published ? panel("public-feature",
-      el("div", {class: "album"}, ...sampleAssets.map(id => publicThumbnail(state.config.manifest[id]))),
-      el("div", {class: "public-copy"}, el("span", {class: "eyebrow"}, "公开案例"),
-        el("h2", {}, published.title || "公开案例预览"),
-        text("查看公开判决附图，也可以在自己的工作台里预演这个案例。", "muted"),
-        button("用此公开案例预演", async () => {
-          const result = await post("/api/cases", {seat: "p", docket: published.docket});
-          await openCase(result.id);
-        }, "secondary"))) : null);
+        }, "secondary"))))));
 }
 function showCaseForm(saved = null) {
   const docket = saved?.docket || {};
@@ -212,7 +292,7 @@ function showCaseForm(saved = null) {
   const submit = form("保存并进入案卷", async data => {
     const values = Object.fromEntries(data);
     const mine = values.mine.trim();
-    if (!mine) throw new Error("请填写你想在庭审中说明的事实和诉求。");
+    if (!mine) throw new Error("请填写你想说明的事实和诉求。");
     const other = values.other.trim() || "对方陈述目前不清楚。";
     const input = {seat: values.seat, docket: {
       title: values.title, kind: values.kind, occurred: values.occurred || null,
@@ -223,15 +303,15 @@ function showCaseForm(saved = null) {
     await openCase(opened.id);
   },
   el("div", {class: "form-grid"},
-    fieldGroup("案件名称", field("title", docket.title || "", "text", 80, "例如：朋友间的借款争议"), "给案卷起一个方便识别、不会泄露隐私的名称"),
-    fieldGroup("争议类型", select("kind", kinds, docket.kind), "不同类型会对应不同的审查争点与法条"),
+    fieldGroup("案件名称", field("title", docket.title || "", "text", 80, "例如：朋友间的借款争议"), "给案卷起一个方便识别的名称"),
+    fieldGroup("争议类型", select("kind", kinds, docket.kind), "不同类型对应不同的争点与法条"),
     fieldGroup("关键事实发生日（选填）", field("occurred", docket.occurred || "", "date"), "用于判断应当适用哪一版本的法条"),
-    fieldGroup("我在庭审中的身份", select("seat", [["p", "原告"], ["d", "被告"]], saved?.seat), "决定发言顺序、举证责任与界面视角"),
-    fieldGroup("我的陈述和诉求（必填）", area("mine", saved?.seat === "d" ? docket.defendant : docket.plaintiff || "", 8000,
-      "按时间顺序写清经过、金额和你的诉求，例如：某年某月转账多少，对方何时到期未还……"), "越具体、越有材料对应，模拟分析越有参考价值", "span-2"),
-    fieldGroup("我知道的对方说法（选填）", area("other", saved?.seat === "d" ? docket.plaintiff : docket.defendant || "", 8000,
-      "如果不清楚可以留空，系统会标注为待核实"), "用于模拟对方的抗辩与质证方向", "span-2")));
-  screen("form-screen", heading(saved ? "修改案卷" : "新建案件", "先写清你知道的事实和诉求，保存后即可上传证据并开始模拟庭审。"),
+    fieldGroup("你在案卷中的主要立场", select("seat", [["p", "原告方"], ["d", "被告方"]], saved?.seat), "只用于整理案卷中的双方陈述；开始对话后你可以扮演任意法庭角色"),
+    fieldGroup("你方的陈述和诉求（必填）", area("mine", saved?.seat === "d" ? docket.defendant : docket.plaintiff || "", 8000,
+      "按时间顺序写清经过、金额和你的诉求……"), "越具体、越有材料对应，对话中的交锋越有内容", "span-2"),
+    fieldGroup("你知道的对方说法（选填）", area("other", saved?.seat === "d" ? docket.plaintiff : docket.defendant || "", 8000,
+      "如果不清楚可以留空，系统会标注为待核实"), "用于展开对方的抗辩与质证", "span-2")));
+  screen("form-screen", heading(saved ? "修改案件信息" : "新建案件", "先写清你知道的事实和诉求，保存后即可在右侧整理材料、开始对话。"),
     panel("paper-form", submit, actions(anchorButton("取消并返回", () => saved ? openCase(saved.id) : listCases()))));
 }
 function fieldGroup(title, input, note = "", className = "") {
@@ -254,14 +334,6 @@ function openMedia(title, content, note = null) {
   mediaDialog.showModal();
   return area;
 }
-function publicThumbnail(asset) {
-  const thumbnail = button("", () => openMedia(asset.location,
-    el("img", {src: asset.path, alt: asset.location}),
-    el("a", {href: asset.origin, target: "_blank", rel: "noopener noreferrer"}, "查看公开来源")));
-  thumbnail.setAttribute("aria-label", "放大图片：" + asset.location);
-  thumbnail.append(el("img", {src: asset.path, alt: "", loading: "lazy"}));
-  return thumbnail;
-}
 async function previewUpload(material, locator = null) {
   const href = caseUrl() + "/materials/" + material.id + "/file";
   const description = link("下载原文件", href);
@@ -282,14 +354,15 @@ async function previewUpload(material, locator = null) {
     mediaUrl = URL.createObjectURL(blob);
     if (material.media_type.startsWith("image/")) {
       target.replaceChildren(el("img", {src: mediaUrl, alt: material.filename}));
-    } else {
+    } else if (material.media_type.startsWith("audio/") || material.media_type.startsWith("video/")) {
       const tagName = material.media_type.startsWith("audio/") ? "audio" : "video";
-      const player = el(tagName, {src: mediaUrl, controls: "", preload: "metadata",
-        "aria-label": material.filename});
+      const player = el(tagName, {src: mediaUrl, controls: "", preload: "metadata", "aria-label": material.filename});
       target.replaceChildren(player);
       if (locator?.start_ms != null) {
         player.addEventListener("loadedmetadata", () => { player.currentTime = locator.start_ms / 1000; });
       }
+    } else {
+      target.replaceChildren(text("这份文件已准备好，可以点击上方「下载原文件」查看。", "muted"));
     }
   } catch (error) {
     if (!request.signal.aborted) target.replaceChildren(text(error.message, "muted"));
@@ -309,11 +382,12 @@ function locatorLabel(locator) {
   if (locator.label) parts.push(locator.label);
   return parts.join(" · ") || "未标注";
 }
-async function openLocator(evidence, locator) {
-  const practiceAudio = state.case.practice?.key === "contract-delivery" &&
+function isPracticeWitnessAudio(evidence) {
+  return state.case?.practice?.key === "contract-delivery" &&
     evidence.id === "E03" && evidence.category === "witness";
-  const material = (state.case.materials || []).find(item => item.evidence_code === evidence.id);
-  if (practiceAudio) {
+}
+async function openLocator(evidence, locator) {
+  if (isPracticeWitnessAudio(evidence)) {
     const area = openMedia("证人陈述 · 合成朗读",
       el("audio", {src: "/static/exhibits/practice-witness.wav", controls: "", preload: "metadata"}),
       text("定位 · " + locatorLabel(locator), "muted"));
@@ -323,8 +397,9 @@ async function openLocator(evidence, locator) {
     }
     return;
   }
+  const material = (state.case.materials || []).find(item => item.evidence_code === evidence.id);
   if (!material) {
-    showNotice(evidence.id + " 的定位：" + locatorLabel(locator) + "（该材料没有可预览的附件）");
+    showNotice("《" + evidence.name + "》的定位：" + locatorLabel(locator) + "（这份材料没有可预览的附件）");
     return;
   }
   await previewUpload(material, locator);
@@ -362,184 +437,61 @@ function showLocators(evidenceId) {
   label("音频开始（秒）", field("start", "", "number")),
   label("音频结束（秒，可留空）", field("end", "", "number")),
   label("标签（可留空）", field("label", "", "text", 80)));
-  screen("form-screen", heading("材料定位", evidence.id + " · " + evidence.name),
-    card(text("定位只记录位置，不复制原件。庭审里点定位，能回到那一页或那一刻。", "muted"), list),
-    card(submit), button("返回案卷", () => openCase(state.case.id)));
+  screen("form-screen", heading("材料定位", evidence.name),
+    card(text("定位只记录位置，不复制原件。对话里点定位，能回到那一页或那一刻。", "muted"), list),
+    card(submit), button("返回", () => openCase(state.case.id)));
 }
 function evidenceEntries(docket, manage = false) {
   const saved = state.case;
   const catalog = state.config.public.find(item => item.docket.title === docket.title);
-  const files = saved.materials.filter(material => manage || docket.evidence.some(item => item.id === material.evidence_code));
+  const materialByCode = new Map((saved.materials || []).filter(item => item.evidence_code)
+    .map(item => [item.evidence_code, item]));
   const materials = docket.evidence.map(item => {
     const publicMatch = catalog?.docket.evidence.find(original => original.id === item.id && original.text === item.text);
     const assets = publicMatch ? (catalog.attachments?.[item.id] || []).map(id => state.config.manifest[id]).filter(Boolean) : [];
-    const practiceAudio = saved.practice?.key === "contract-delivery" && item.id === "E03" && item.category === "witness";
-    return el("section", {class: "evidence-line", "data-evidence": item.id},
-      el("details", {class: "evidence-row"}, el("summary", {}, item.id + " · " + item.name),
-        text(sideName(item.side) + "提交", "muted"), text(item.text, "speech")),
+    const material = materialByCode.get(item.id);
+    const practiceAudio = isPracticeWitnessAudio(item);
+    const row = el("details", {class: "evidence-row"},
+      el("summary", {}, el("span", {class: "evidence-name"}, item.name),
+        el("span", {class: "evidence-side"}, sideName(item.side) + "提交")),
+      text(item.text, "speech"),
       item.locators?.length ? el("div", {class: "locator-row"}, ...item.locators.map(locator =>
         button(locatorLabel(locator), () => openLocator(item, locator), "locator-chip"))) : null,
-      manage ? el("div", {class: "evidence-tools"}, button("标注材料位置", () => showLocators(item.id), "quiet")) : null,
       ...(assets.length ? [el("div", {class: "album"}, ...assets.map(publicThumbnail))] : []),
       practiceAudio ? el("div", {class: "training-audio"}, text("证人陈述 · 合成朗读", "muted"),
         el("audio", {src: "/static/exhibits/practice-witness.wav", controls: "", preload: "none",
-          "aria-label": "司机证人陈述的模拟朗读"})) : null);
+          "aria-label": "证人陈述的模拟朗读"})) : null,
+      material ? el("div", {class: "evidence-file"},
+        button("查看原件", () => previewUpload(material), "quiet compact")) : null,
+      manage ? el("div", {class: "evidence-tools"},
+        button("标注位置", () => showLocators(item.id), "quiet compact"),
+        material ? button(material.version ? "修改登记信息" : "登记为证据", () => showConfirmation(material), "quiet compact") : null) : null);
+    return el("section", {class: "evidence-line", "data-evidence": item.id}, row);
   });
-  return [...materials, ...files.map(material => {
-    const playable = /^(image|audio|video)\//.test(material.media_type);
+  const pending = (saved.materials || []).filter(material => !material.evidence_code ||
+    !docket.evidence.some(item => item.id === material.evidence_code));
+  return [...materials, ...pending.map(material => {
+    const playable = /^(image|audio|video|application\/pdf|text\/|application\/csv)/.test(material.media_type || "");
     return el("div", {class: "attachment-row"},
-      el("div", {}, link(material.filename, caseUrl() + "/materials/" + material.id + "/file"),
-        el("div", {class: "meta"}, tag(material.evidence_code || "待登记"))),
+      el("div", {}, el("strong", {}, material.filename),
+        el("div", {class: "meta"}, tag(material.evidence_code ? "已关联材料" : "待登记", material.evidence_code ? "green" : "amber"))),
       playable ? anchorButton("预览原件", () => previewUpload(material)) : null,
-      manage ? anchorButton(material.version ? "修改登记信息" : "登记为证据", () => showConfirmation(material)) : null);
+      button(material.version ? "修改登记信息" : "登记为证据", () => showConfirmation(material), "quiet compact"));
   })];
 }
-
-async function openCase(id) {
-  state.config = await api("/api/config");
-  state.case = await api("/api/cases/" + id);
-  state.run = null;
-  state.inspector = "proofs";
-  const saved = state.case;
-  const model = state.config.model;
-  const modes = [["auto", "由法官决定（推荐，不设轮数上限）"], ["1", "固定 1 轮（对照演示）"],
-    ["2", "固定 2 轮（对照演示）"], ["3", "固定 3 轮（对照演示）"], ["4", "固定 4 轮（对照演示）"]];
-  let starting = false;
-  async function startHearing(data, automatic) {
-    if (starting) return;
-    if (!model.available) throw new Error("请先在本机配置 DeepSeek API Key 或自研模型，再发起庭审。");
-    if (model.external && !data.has("consent")) throw new Error("请勾选同意向模型发送本案材料，再开始庭审。");
-    starting = true;
-    const rounds = data.get("rounds");
-    const hotseat = data.has("hotseat") ? {seats: ["p_lawyer", "d_lawyer"]} : {};
-    try {
-      const run = await post(caseUrl() + "/runs", {
-        consent: data.has("consent"), ...(rounds === "auto" ? {} : {rounds: Number(rounds)}),
-        ...hotseat, web_search: data.has("web"), code_network: data.has("code_network"),
-      });
-      if (state.case?.id !== id) return;
-      renderRun(run);
-      if (automatic) await playHearing(run);
-    } finally {
-      starting = false;
-    }
-  }
-  const start = form("逐步开庭", data => startHearing(data, false),
-    fieldGroup("辩论轮数", select("rounds", modes), "默认由法官根据争议是否收敛决定何时进入评议；固定轮数仅用于对照演示。"),
-    state.case.seat === "court" ? null :
-      checkRow("hotseat", "本机热座演示", "原告律师与被告律师均由本机 AI 扮演，适合教学演示。"),
-    checkRow("web", "庭审中联网检索公开法律资料", "未配置检索服务时自动跳过，不会伪造引用来源。", true),
-    checkRow("code_network", "允许角色编写的 Python 访问网络", "默认禁止，推荐保持关闭；开启后角色代码可对外发送请求，请只用于不含敏感信息的案卷。"),
-    el("div", {class: "model-status"},
-      tag(model.available ? "模型已就绪" : "模型未配置", model.available ? "green" : "amber"),
-      el("span", {}, model.available ? "当前模型 · " + model.model : "请先配置 DeepSeek API Key 或自研模型")),
-    model.available && model.external ?
-      checkRow("consent", "同意向模型发送案卷文本与庭审记录", "案卷陈述、证据摘录与庭审记录将发送给当前配置的模型服务。") : null);
-  const manual = start.querySelector("[type=submit]");
-  manual.className = "secondary";
-  manual.textContent = "逐步开庭";
-  start.append(
-    el("p", {class: "mode-note"}, "一键自动：系统连续推进至模拟判决。逐步开庭：在每个发言节点停下来，由你确认、继续或亲自陈述。"),
-    el("div", {class: "mode-actions"},
-      button("一键自动庭审", () => startHearing(new FormData(start), true), "primary"), manual));
-  if (!model.available) start.append(anchorButton("刷新模型状态", () => openCase(id)));
-  const upload = form("上传附件", async data => {
-    const file = data.get("file");
-    if (!file?.size) throw new Error("请先选择要上传的附件。");
-    await api(caseUrl() + "/materials?name=" + encodeURIComponent(file.name), {method: "POST", file});
-    await openCase(id);
-  }, label("选择图片、PDF、CSV 流水、文本或音视频",
-    el("input", {name: "file", type: "file",
-      accept: ".jpg,.jpeg,.png,.webp,.bmp,.pdf,.csv,.txt,.mp3,.wav,.m4a,.mp4,.webm"})));
-  const practiceNote = saved.practice ? panel("practice-note",
-    el("span", {class: "eyebrow"}, "补证练习"),
-    el("h2", {}, "补交材料，再推演一次"),
-    text("先完成一场原庭审，解锁一份补充材料，再回到质证节点对比补交前后的结果。", "muted"),
-    saved.docket.evidence.some(item => item.id === saved.practice.supplement.id) ?
-      tag("补充材料 " + saved.practice.supplement.id + " 已解锁", "green") :
-      button("解锁补充材料 " + saved.practice.supplement.id, async () => {
-        const added = await post(caseUrl() + "/practice-supplement");
-        await openCase(id);
-        showNotice("已解锁补充材料 " + added.id + "，可回到庭审结果中选择补交推演。");
-      }, "secondary")) : null;
-  let preview = null;
-  try { preview = await post("/api/hearing", {...saved.docket, use_model: false}); }
-  catch (error) { preview = null; }
-  const savedRuns = saved.runs.length ? el("div", {class: "saved-runs"},
-    el("h3", {}, "已有庭审记录"),
-    ...saved.runs.map((run, index) => el("div", {class: "saved-run"},
-      el("div", {class: "saved-run-copy"},
-        el("strong", {}, "第 " + (index + 1) + " 场 · " + (run.completed ? "已完成" : "进行中")),
-        text(run.completed ? (run.parent_id ? "补证推演已生成模拟判决" : "已生成模拟判决，可继续查看或推演") :
-          "已保存 " + run.current_revision + " 次发言，可继续推进", "muted")),
-      anchorButton((run.completed ? run.parent_id ? "查看推演结果" : "查看庭审结果" :
-        run.parent_id ? "继续推演" : "继续这场庭审"),
-        async () => renderRun(await api(caseUrl() + "/runs/" + run.id)))))) :
-    text("还没有庭审记录。选择上方方式发起第一场模拟庭审。", "muted");
-  screen("case-screen",
-    el("div", {class: "back-row"}, anchorButton("‹ 返回我的案件", listCases),
-      tag((kindNames[saved.docket.kind] || "民事争议"), "green"), tag("我是" + sideName(saved.seat))),
-    heading(saved.docket.title, "整理陈述与证据，或直接发起模拟庭审。",
-      button("编辑案卷信息", () => showCaseForm(saved), "secondary")),
-    el("div", {class: "grid case-grid"},
-      el("div", {class: "case-main"},
-        panel("statement-sheet", el("div", {class: "section-heading"}, el("h2", {}, "双方陈述"), tag("案卷原文", "green")),
-          el("div", {class: "party-block plaintiff"}, el("span", {class: "party-label"}, "原告陈述"), text(saved.docket.plaintiff, "speech")),
-          el("div", {class: "party-block defendant"}, el("span", {class: "party-label"}, "被告陈述"), text(saved.docket.defendant, "speech"))),
-        panel("evidence-sheet", el("div", {class: "section-heading"}, el("h2", {}, "案卷材料"),
-          tag(saved.docket.evidence.length + " 份已登记证据"), button("检索案卷证据", showResearch, "secondary compact")),
-          ...evidenceEntries(saved.docket, true),
-          el("details", {class: "upload-drawer"}, el("summary", {}, "＋ 上传新附件（图片 / PDF / CSV / 音视频）"), upload))),
-      el("aside", {}, panel("case-start", el("span", {class: "eyebrow"}, "模拟庭审"), el("h2", {}, "发起一场模拟庭审"),
-        start, savedRuns), practiceNote)),
-    ackReviewPanel(saved, preview),
-    el("details", {class: "case-tools"}, el("summary", {}, "更多案件操作"), actions(
-      button("导出案卷和庭审记录", exportCase),
-      button("生成 1 小时 MCP 令牌", async () => {
-        const result = await post(caseUrl() + "/mcp-token");
-        main.append(card(el("h2", {}, "本案 MCP 令牌"), text("授予本案已提交材料的读取权限，新令牌会使旧令牌失效。"),
-          el("pre", {}, result.token)));
-      }),
-      button("删除案件", async () => {
-        if (!confirm("删除此案件、附件及其全部推演记录？")) return;
-        await api(caseUrl(), {method: "DELETE"});
-        await listCases();
-      }, "danger"))));
-}
-function ackReviewPanel(caseData, report) {
-  const rows = (report?.findings || []).filter(finding => finding.ack_status);
-  if (!rows.length) return null;
-  const apply = async (key, decision) => {
-    const docket = JSON.parse(JSON.stringify(caseData.docket));
-    docket.ack_overrides = {...(docket.ack_overrides || {})};
-    if (decision) docket.ack_overrides[key] = decision;
-    else delete docket.ack_overrides[key];
-    await api("/api/cases/" + caseData.id, {method: "PUT", data: {seat: caseData.seat, docket}});
-    await openCase(caseData.id);
-  };
-  return panel("ack-review", el("h2", {}, "疑似自认复核"),
-    text("被告陈述中疑似承认「自认事实」的内容，需由录入人确认或驳回；未经确认不按自认认定。", "muted"),
-    ...rows.map(finding => el("div", {class: "ack-item"},
-      el("div", {class: "row"}, el("strong", {}, finding.title),
-        tag(ackNames[finding.ack_status] || finding.ack_status,
-          finding.ack_status === "confirmed" ? "green" : finding.ack_status === "pending" ? "amber" : "")),
-      finding.acknowledgment ? text("被告原话：" + finding.acknowledgment) : null,
-      el("div", {class: "actions"},
-        finding.ack_status === "pending" ? button("确认构成自认", () => apply(finding.key, "confirmed")) : null,
-        finding.ack_status === "pending" ? button("驳回自认提示", () => apply(finding.key, "rejected")) : null,
-        finding.ack_status !== "pending" ? button("恢复待核", () => apply(finding.key, null), "quiet") : null))));
-}
-async function exportCase() {
-  const data = await api(caseUrl() + "/export");
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type: "application/json"}));
-  const download = el("a", {href: url, download: "tingsong-" + state.case.id + ".json"});
-  download.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+function publicThumbnail(asset) {
+  const thumbnail = button("", () => openMedia(asset.location,
+    el("img", {src: asset.path, alt: asset.location}),
+    el("a", {href: asset.origin, target: "_blank", rel: "noopener noreferrer"}, "查看公开来源")));
+  thumbnail.setAttribute("aria-label", "放大图片：" + asset.location);
+  thumbnail.append(el("img", {src: asset.path, alt: "", loading: "lazy"}));
+  return thumbnail;
 }
 function showConfirmation(material, extracted = "") {
   const docket = state.case.docket;
   const evidence = docket.evidence.find(item => item.id === material.evidence_code);
   const next = ["", ...docket.evidence.map(item => Number(item.id.slice(1)))].reduce((a, b) => Math.max(a, b), 0) + 1;
+  const evidenceId = evidence?.id || "E" + String(next).padStart(2, "0");
   const topicChoices = state.config.groups[docket.kind].map(key => [key, state.config.topics[key].title]);
   const submit = form("确认登记为证据", async data => {
     const input = Object.fromEntries(data);
@@ -549,7 +501,7 @@ function showConfirmation(material, extracted = "") {
     await post(caseUrl() + "/materials/" + material.id + "/confirm", input);
     await openCase(state.case.id);
   },
-  label("证据编号", field("id", evidence?.id || "E" + String(next).padStart(2, "0"), "text", 5)),
+  el("input", {type: "hidden", name: "id", value: evidenceId}),
   label("材料名称", field("name", evidence?.name || material.filename.slice(0, 80), "text", 80)),
   label("提交方", select("side", [["p", "原告"], ["d", "被告"]], evidence?.side || state.case.seat)),
   label("材料类型", select("category", [["material", "一般证据"], ["witness", "证人陈述"],
@@ -559,7 +511,7 @@ function showConfirmation(material, extracted = "") {
   label("同源分组（同一来源拆成多份时填相同组名，评分时合并去重）",
     field("source_group", evidence?.source_group || "", "text", 60)),
   label("核对过的原文或摘要", area("text", extracted || evidence?.text || "")));
-  const controls = [button("返回案卷", () => openCase(state.case.id))];
+  const controls = [button("返回", () => openCase(state.case.id))];
   if (/\.(png|jpe?g|webp|bmp|pdf)$/i.test(material.filename)) {
     controls.push(button("提取文字", async () => {
       const result = await waitJob({kind: "ocr", material_id: material.id});
@@ -572,9 +524,8 @@ function showConfirmation(material, extracted = "") {
       button("整理时间线", () => showCalculation(material, "timeline")));
   }
   screen("form-screen", heading("登记证据", material.filename, null),
-    panel("paper-form", text("核对材料内容后，为它指定证据编号、提交方与关联争点。登记后可在庭审中被引用。", "muted"), submit, actions(...controls)));
+    panel("paper-form", text("核对材料内容后，指定提交方、材料类型和关联争点。登记后，对话中提到它时会显示具体名称。", "muted"), submit, actions(...controls)));
 }
-
 async function waitJob(data) {
   const base = caseUrl();
   const queued = await post(base + "/jobs", data);
@@ -591,7 +542,7 @@ async function showCalculation(material, kind) {
   const result = await waitJob({kind, material_id: material.id});
   const output = result.output;
   screen("form-screen", card(el("h1", {}, kind === "transfers" ? "流水核对" : "时间线"),
-    text(material.evidence_code + " · " + material.filename),
+    text(material.filename),
     kind === "transfers" ? text("计入金额 " + output.total + " 元。待核对 " + output.pending.length +
       " 条，排除重复 " + output.duplicates.length + " 条。") :
       text("已整理 " + output.events.length + " 条，待核对 " + output.pending.length + " 条。"),
@@ -601,87 +552,7 @@ async function showCalculation(material, kind) {
     button("返回材料", () => showConfirmation(material))));
   showNotice("");
 }
-function showResearch() {
-  const results = el("div", {"aria-live": "polite"});
-  const kind = state.case.docket.kind;
-  const topics = state.config.groups[kind].map(key => [key, state.config.topics[key].title]);
-  const local = form("检索本案证据", async data => {
-    const result = await post(caseUrl() + "/search", Object.fromEntries(data));
-    results.replaceChildren(card(el("h2", {}, "本案证据匹配结果"),
-      ...result.evidence.map(item => text(item.id + " " + item.name + " · " + item.excerpt)),
-      ...result.laws.map(law => text(law.title + " · " + law.summary)),
-      !result.evidence.length ? text("未找到相关证据。", "muted") : null));
-  }, fieldGroup("事实、金额或争点关键词", field("query", "", "text", 300, "例如：转账、催款、合同约定"), "只在当前案卷内检索"),
-  fieldGroup("限定争点", select("topic", [["", "全部争点"], ...topics]), "不选择时检索全部争点"));
-  const online = form("联网检索公开法律资料", async data => {
-    const result = await waitJob({kind: "research", query: data.get("query"), public_query: data.has("public")});
-    const hits = items => items.map(item => el("div", {}, link(item.title, item.url), text(item.snippet, "muted")));
-    results.replaceChildren(card(el("h2", {}, "支持方向 · 候选结果"), ...hits(result.support)),
-      card(el("h2", {}, "反驳方向 · 候选结果"), ...hits(result.against)),
-      text("搜索片段仅用于筛选线索，请打开原文核对版本和适用性。", "muted"));
-    showNotice("");
-  }, fieldGroup("可发往外部服务的公开关键词", field("query", "", "text", 110, "不要填写姓名、金额等隐私信息"), "将发送给已配置的公开检索服务"),
-  checkRow("public", "我确认关键词不含案件中的个人信息", "如未配置联网检索服务，提交后会提示暂不可用。"));
-  const checkDates = form("手工核对施行日期", async data => {
-    const result = await post(caseUrl() + "/law-dates", {occurred: data.get("occurred"),
-      effective: data.get("effective") || null, ends: data.get("ends") || null});
-    results.replaceChildren(card(text(result.status)));
-  }, label("案件发生日期", field("occurred", "", "date")),
-  label("从原文查到的施行日期", field("effective", "", "date")),
-  label("从原文查到的失效日期（如有）", field("ends", "", "date")));
 
-  // 按关键事实发生日自动判定版本；手工核对保留在折叠区，供条文另有修正时使用。
-  const versions = el("div", {class: "law-versions"}, text("正在读取适用版本…", "muted"));
-  const loadVersions = async occurred => {
-    const data = await post(caseUrl() + "/applicability", {occurred: occurred || null});
-    const rows = data.laws.map(item => el("div", {class: "law-version " + item.status},
-      el("strong", {}, item.title + " 第 " + item.number + " 条"),
-      tag(item.version + " · " + (versionNames[item.status] || "待核对"),
-        item.status === "current" ? "green" : "amber"),
-      text(item.note, "muted")));
-    versions.replaceChildren(...rows,
-      text(data.occurred ? "判定依据：关键事实发生日 " + data.occurred : "未填写发生日，先按现行版本展示。", "muted"));
-  };
-  const applicability = form("按发生日判定适用版本", async data => loadVersions(data.get("occurred")),
-    label("关键事实发生日", field("occurred", state.case.docket.occurred || "", "date")));
-
-  const records = el("div", {class: "research-records"}, text("正在读取来源存证…", "muted"));
-  const loadRecords = async () => {
-    const data = await api(caseUrl() + "/research");
-    if (!data.records.length) {
-      records.replaceChildren(text("还没有联网检索记录。配置联网检索后，每次结果都会连同来源链接存档。", "muted"));
-      return;
-    }
-    records.replaceChildren(...data.records.map(record => el("section", {class: "research-record"},
-      el("div", {class: "row"}, el("strong", {}, record.query),
-        tag(record.retrieved_at.slice(0, 16).replace("T", " "), "green")),
-      ...["support", "against"].flatMap(direction => (record[direction] || []).map(hit => {
-        const checked = (record.checks || []).filter(item => item.url === hit.url).slice(-1)[0];
-        return el("div", {class: "research-hit"},
-          el("div", {}, link(hit.title, hit.url), text(hit.snippet, "muted")),
-          button("复查链接是否可打开", async () => {
-            const result = await post(caseUrl() + "/research/" + record.id + "/check", {url: hit.url});
-            showNotice(result.reachable ? "来源可打开 · HTTP " + result.status : "来源当前不可达 · HTTP " + result.status);
-            await loadRecords();
-          }, "quiet"),
-          checked ? tag(checked.reachable ? "可达" : "不可达", checked.reachable ? "green" : "amber") : null);
-      })))));
-  };
-
-  loadVersions(state.case.docket.occurred);
-  loadRecords();
-  const rag = state.config.rag || {};
-  const ragText = (rag.mode === "hybrid" ? "混合检索（关键词 + 向量）" : "关键词检索（BM25）") +
-    (rag.law_corpus ? " · 条文语料 " + rag.law_corpus + " 条" : "");
-  screen("form-screen", heading("检索案卷与法律依据", state.case.docket.title + " · " + ragText),
-    panel("paper-note", text("可先在案卷内检索证据，再查公开法律资料并核对条文适用版本。", "muted")),
-    card(el("h2", {}, "一、检索本案证据"), local),
-    card(el("h2", {}, "二、联网检索公开法律资料"), online),
-    card(el("h2", {}, "三、核对法条适用版本"), applicability, versions,
-      el("details", {}, el("summary", {}, "条文另有修正时手工核对日期"), checkDates)),
-    card(el("h2", {}, "四、来源存证"), records),
-    results, button("返回案卷", () => openCase(state.case.id)));
-}
 const verdictNames = {
   supported: "支持", partially_supported: "部分支持",
   not_supported: "不支持", undetermined: "暂无法判断",
@@ -697,12 +568,11 @@ function lawVersionRow(versions) {
   if (!versions?.length) return null;
   return el("div", {class: "law-versions"}, ...versions.map(item =>
     el("div", {class: "law-version " + item.status},
-      el("strong", {}, (item.title || "") + (item.number ? " 第 " + item.number + " 条" : "")),
+      el("strong", {}, lawTitle(item.title) + (item.number ? "第 " + item.number + " 条" : "")),
       tag(item.version + " · " + (versionNames[item.status] || "待核对"),
         item.status === "current" ? "green" : "amber"),
       text(item.note || "", "muted"))));
 }
-const roleLabel = role => state.config?.roles?.[role] || role;
 const ackNames = {pending: "疑似自认 · 待人工核验", confirmed: "已人工确认构成自认", rejected: "已人工驳回自认提示"};
 function scorePanel(score) {
   if (!score) return null;
@@ -725,18 +595,19 @@ function ackSummary(finding) {
       el("small", {class: "muted"}, "《民事诉讼法解释》第 92 条")),
     finding.acknowledgment ? el("p", {class: "ack-quote"}, el("b", {}, "被告原话 "), finding.acknowledgment) : null,
     finding.ack_status === "pending" ?
-      text("可回到案卷页的「疑似自认复核」确认或驳回；未经确认不按自认认定。", "muted") : null);
+      text("可回到案卷右侧栏的「陈述与案件」中确认或驳回；未经确认不按自认认定。", "muted") : null);
 }
 const traceIcons = {think: "思", reasoning: "思", tool: "具", code: "码", chart: "图"};
 function traceView(trace) {
   if (!Array.isArray(trace) || !trace.length) return null;
+  const docket = state.run?.docket;
   const steps = el("div", {class: "trace-steps"}, ...trace.map(step => {
     const body = [];
     if (step.tool) {
-      body.push(el("code", {class: "trace-tool"}, step.tool +
-        (step.args && Object.keys(step.args).length ? " " + JSON.stringify(step.args) : "")));
+      const argsText = step.args && Object.keys(step.args).length ? " " + humanizeText(JSON.stringify(step.args), docket) : "";
+      body.push(el("code", {class: "trace-tool"}, step.tool + argsText));
     }
-    if (step.detail) body.push(el("p", {class: step.kind === "reasoning" ? "trace-reasoning" : "trace-detail"}, step.detail));
+    if (step.detail) body.push(el("p", {class: step.kind === "reasoning" ? "trace-reasoning" : "trace-detail"}, humanizeText(step.detail, docket)));
     if ((step.links || []).length) {
       body.push(el("div", {class: "trace-links"}, ...step.links.map(item => link(item.title, item.url))));
     }
@@ -758,12 +629,12 @@ function traceView(trace) {
     return el("div", {class: "trace-step " + (step.kind || "tool")}, head, ...body);
   }));
   return el("details", {class: "agent-trace"},
-    el("summary", {}, "查看智能体工作轨迹 · 思考与工具调用（" + trace.length + " 步）"), steps);
+    el("summary", {}, "查看思考与工具调用过程（" + trace.length + " 步）"), steps);
 }
 function chartFigure(svg, caption) {
   if (!svg) return null;
   return el("figure", {class: "chart-figure"},
-    el("img", {class: "chart-img", alt: caption || "争点证据力图表",
+    el("img", {class: "chart-img", alt: caption || "代码运行生成的图表",
       src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg)}),
     caption ? el("figcaption", {}, caption) : null);
 }
@@ -780,17 +651,19 @@ function counterfactualPanel(run) {
       const sign = item.score_delta > 0 ? "+" + item.score_delta : String(item.score_delta);
       return el("div", {class: "cf-delta"},
         el("strong", {}, item.title),
-        el("span", {}, item.status_before + " → " + item.status_after),
+        el("span", {}, (findingStateNames[item.status_before] || item.status_before) + " → " +
+          (findingStateNames[item.status_after] || item.status_after)),
         el("span", {class: item.score_delta > 0 ? "pos" : item.score_delta < 0 ? "neg" : ""},
           "证据力 " + item.score_before + " → " + item.score_after + "（" + sign + "）"));
     });
     output.replaceChildren(
-      text("原主意见：" + result.headline_before, "speech"),
-      text("推演后：" + result.headline_after + (result.headline_changed ? "（结论有变化）" : "（主意见未变）"), "speech"),
+      text("原意见：" + humanizeText(result.headline_before, run.docket), "speech"),
+      text("推演后：" + humanizeText(result.headline_after, run.docket) +
+        (result.headline_changed ? "（结论有变化）" : "（主意见未变）"), "speech"),
       ...(deltas.length ? deltas : [text("未触发争点状态或证据力分值变化。", "muted")]),
       text("单变量反事实推演只用于比较，不会修改当前案卷。", "muted"));
   },
-  label("选择一份材料", select("target_id", evidence.map(item => [item.id, item.id + " " + item.name]))),
+  label("选择一份材料", select("target_id", evidence.map(item => [item.id, item.name]))),
   label("假设改变", select("action", [["remove", "去掉这份材料"], ["set_status", "改为某一核验状态"],
     ["flip_direction", "反转证明方向"]])),
   label("改为", select("new_status", [["checked", "已核对原件"], ["disputed", "真实性存疑"], ["pending", "待核原件"]])));
@@ -798,247 +671,572 @@ function counterfactualPanel(run) {
     el("summary", {}, "反事实推演 · 如果去掉或改变一份材料"),
     text("每次只改变一个变量，观察哪些争点判断、证据力分值或主意见会随之变化。", "muted"), picker, output);
 }
+function evidenceRefRow(ids, run) {
+  const sources = ids.map(id => run?.docket?.evidence?.find(item => item.id === id)).filter(Boolean);
+  if (!sources.length) return null;
+  return el("div", {class: "inline-refs"}, ...sources.map(evidence =>
+    button("《" + evidence.name + "》", () => focusProof(evidence.id, run), "reference-chip")));
+}
 function verdictItems(entries, run = null) {
-  return el("ul", {class: "verdict-list"}, ...entries.map(entry => el("li", {},
-    el("div", {class: "row"}, el("h3", {}, outcomeText(entry.claim)),
-      tag(verdictNames[entry.outcome] || "待核对", "verdict-" + entry.outcome)),
-    text(outcomeText(entry.reason), "speech"),
-    entry.elements?.length ? el("div", {class: "element-review"},
+  const docket = run?.docket;
+  return el("ul", {class: "verdict-list"}, ...entries.map(entry => {
+    const elements = entry.elements?.length ? el("div", {class: "element-review"},
       el("h4", {}, "构成要件审查"),
       ...entry.elements.map(item => el("div", {class: "element-row"},
-        el("div", {class: "element-head"}, el("strong", {}, item.name),
+        el("div", {class: "element-head"}, el("strong", {}, humanizeText(item.name, docket)),
           tag(elementNames[item.status] || item.status, "element-" + item.status)),
-        item.note ? text(item.note, "muted") : null,
-        item.evidence?.length ? el("div", {class: "inline-refs"},
-          ...item.evidence.map(id => run ? button(id, () => focusProof(id, run), "reference-chip") : tag(id))) : null))) : null,
-    entry.refs.length || entry.laws.length ? el("div", {class: "inline-refs"},
-      ...entry.refs.map(id => run ? button(id, () => focusProof(id, run), "reference-chip") : tag(id)),
-      ...entry.laws.map(id => {
-        const law = state.config.laws[id] || {};
-        return tag(`${law.title || id}${law.number ? " 第" + law.number + "条" : ""}`);
-      })) : null)));
+        item.note ? text(humanizeText(item.note, docket), "muted") : null,
+        evidenceRefRow(item.evidence || [], run)))) : null;
+    const laws = el("div", {class: "inline-refs"},
+      ...(entry.laws || []).map(id => el("span", {class: "law-chip"}, lawLabel(id))));
+    return el("li", {},
+      el("div", {class: "row"}, el("h3", {}, humanizeText(entry.claim, docket)),
+        tag(verdictNames[entry.outcome] || "待核对", "verdict-" + entry.outcome)),
+      text(humanizeText(entry.reason, docket), "speech"),
+      elements, laws);
+  }));
+}
+function stageSummaryView(run) {
+  if (!run.summaries) return null;
+  return el("details", {class: "stage-summary"},
+    el("summary", {}, "阶段小结"),
+    ...["investigation", "debate"].map(key => {
+      const item = run.summaries[key];
+      if (!item) return null;
+      return el("div", {class: "summary-block"},
+        el("h3", {}, key === "investigation" ? "法庭调查" : "法庭辩论"),
+        ...paragraphs(humanizeText(item.summary, run.docket)).map(part => text(part, "speech")));
+    }));
+}
+function renderSystemMessage(event, run) {
+  return el("div", {class: "system-line", id: "turn-" + event.seq},
+    text(humanizeText(event.content, run.docket), "system-text"));
+}
+function renderAttachments(event, run) {
+  const ids = [...new Set(event.refs || [])];
+  const sources = ids.map(id => run.docket.evidence.find(item => item.id === id)).filter(Boolean);
+  const materials = new Map((state.case.materials || []).filter(item => item.evidence_code)
+    .map(item => [item.evidence_code, item]));
+  const catalog = (state.config?.public || []).find(item => item.docket.title === run.docket.title);
+  const cards = sources.map(evidence => {
+    const material = materials.get(evidence.id);
+    const publicMatch = catalog?.docket.evidence.find(original =>
+      original.id === evidence.id && original.name === evidence.name);
+    const assets = publicMatch ? (catalog.attachments?.[evidence.id] || [])
+      .map(id => state.config.manifest[id]).filter(Boolean) : [];
+    const type = material?.media_type || (assets.length ? "image/jpeg" : "");
+    const isImage = type.startsWith("image/");
+    const isAudio = type.startsWith("audio/");
+    const isVideo = type.startsWith("video/");
+    const kind = isImage ? "图片" : isAudio ? "音频" : isVideo ? "视频" : (material || assets.length) ? "文件" : "材料";
+    const iconText = {图片: "图", 音频: "音", 视频: "影", 文件: "件", 材料: "卷"}[kind];
+    const visual = isImage && material ?
+      el("img", {class: "attach-thumb", src: caseUrl() + "/materials/" + material.id + "/file", alt: evidence.name, loading: "lazy"}) :
+      isImage && assets.length ? el("img", {class: "attach-thumb", src: assets[0].path, alt: evidence.name, loading: "lazy"}) :
+      el("span", {class: "attach-icon", "aria-hidden": "true"}, iconText);
+    const node = el("button", {type: "button", class: "attach-card", title: (material || assets.length) ? "查看原件" : "在案卷中查看"},
+      visual, el("span", {class: "attach-copy"},
+        el("strong", {}, "《" + evidence.name + "》"),
+        el("small", {}, kind + (material || assets.length ? " · 点击查看原件" : " · 卷内材料"))));
+    node.addEventListener("click", handler(async () => {
+      if (material) await previewUpload(material);
+      else if (assets.length) {
+        openMedia("案卷图片 · " + evidence.name,
+          el("div", {class: "album"}, ...assets.map(asset =>
+            el("img", {src: asset.path, alt: asset.location, loading: "lazy"}))),
+          el("div", {class: "media-meta"},
+            text("出处：" + assets.map(asset => asset.location).join("；"), "muted"),
+            ...assets.map(asset => link("查看公开来源", asset.origin))));
+      }
+      else if (isPracticeWitnessAudio(evidence)) await openLocator(evidence, {});
+      else focusProof(evidence.id, run);
+    }));
+    return node;
+  });
+  const laws = [...new Set(event.laws || [])].map(code =>
+    el("span", {class: "law-chip"}, lawLabel(code)));
+  if (!cards.length && !laws.length) return null;
+  return el("div", {class: "msg-attachments"}, ...cards, ...laws);
+}
+function renderMessageActions(event, run, node) {
+  if (!node || (!node.can_rewrite && !node.can_continue)) return null;
+  const wrap = el("div", {class: "msg-actions"});
+  if (node.can_rewrite) {
+    const rewrite = button("改写这条", () => openRewriteDialog(run, event, node), "quiet compact");
+    rewrite.title = "用你的版本替换这条发言，并创建一段新分支对话";
+    wrap.append(rewrite);
+  }
+  if (node.can_continue) {
+    const branch = button("从这里分支", () => branchFromEvent(run, event, node), "quiet compact");
+    branch.title = "保留到这条为止的对话，另开一段新对话继续往下演绎";
+    wrap.append(branch);
+  }
+  return wrap;
+}
+function speechBody(event, docket) {
+  const points = Array.isArray(event.points) ?
+    event.points.filter(Boolean).map(item => humanizeText(item, docket)).filter(Boolean) : [];
+  const body = humanizeText(event.content || "", docket);
+  if (points.length >= 2) {
+    const list = el("ol", {class: "speech-points"}, ...points.map(point => el("li", {}, point)));
+    const recap = points.join("").replace(/\s+/g, "");
+    if (body && body.replace(/\s+/g, "") !== recap) {
+      return el("div", {}, list, el("details", {class: "speech-full"},
+        el("summary", {}, "展开完整发言"),
+        ...paragraphs(body).map(part => el("p", {}, part))));
+    }
+    return list;
+  }
+  return el("div", {class: "msg-text"}, ...paragraphs(body).map(part => el("p", {}, part)));
+}
+function renderMessage(event, run, node) {
+  const mine = mySeats(run).includes(event.role);
+  const role = roleLabel(event.role);
+  const roleClass = event.role === "judge" ? "judge" :
+    event.role.startsWith("p") ? "plaintiff" : event.role.startsWith("d") ? "defendant" : event.role;
+  const article = el("article", {
+    class: "msg " + roleClass + (mine ? " mine" : "") + (event.procedural ? " procedural" : ""),
+    id: "turn-" + event.seq, "data-seq": event.seq,
+  });
+  const icon = el("span", {class: "msg-avatar", "aria-hidden": "true"}, role.slice(0, 1));
+  const meta = el("header", {class: "msg-meta"},
+    el("strong", {}, role),
+    event.procedural ? tag("程序安排", "model") : null,
+    event.automated_seat ? tag("AI 代演") : (mine && event.origin === "human" ? tag("你", "green") : null),
+    event.reply ? anchorButton("回应第 " + event.reply + " 条", () => jumpTo(document.getElementById("turn-" + event.reply))) : null);
+  const bubble = el("div", {class: "msg-bubble"},
+    meta,
+    speechBody(event, run.docket),
+    renderAttachments(event, run),
+    event.analysis_summary ? el("details", {class: "msg-basis"},
+      el("summary", {}, "查看这轮的依据"),
+      text(humanizeText(event.analysis_summary, run.docket), "muted")) : null,
+    traceView(event.trace),
+    renderMessageActions(event, run, node));
+  if (mine) article.append(bubble, icon);
+  else article.append(icon, bubble);
+  return article;
+}
+function renderResultCard(run) {
+  const issued = run.result.verdict;
+  const wrapper = el("section", {class: "result-card", id: "hearing-result"});
+  wrapper.append(el("header", {class: "result-head"},
+    el("div", {}, el("span", {class: "eyebrow"}, "对话结论"),
+      el("h2", {}, issued?.length ? "评议与裁判结果" : "法官评议")),
+    el("div", {class: "meta"}, tag(run.parent_id ? "分支结果" : "已结束", "green"),
+      run.converged ? tag("争议已充分展开", "amber") : null)));
+  wrapper.append(text("以下为智能体模拟的庭审意见，仅供推演参考，不构成真实法律意见。", "muted small-note"));
+  if (issued?.length) {
+    wrapper.append(verdictItems(issued, run));
+  } else {
+    const statement = run.result.verdict_statement || run.result.opinion || "本段对话已结束。";
+    wrapper.append(el("div", {class: "result-speech"},
+      ...paragraphs(humanizeText(statement, run.docket)).map(part => el("p", {}, part))));
+  }
+  if (run.result.opinion && run.result.opinion !== run.result.verdict_statement) {
+    wrapper.append(el("details", {class: "verdict-opinion"},
+      el("summary", {}, "查看法官评议全文"),
+      ...paragraphs(humanizeText(run.result.opinion, run.docket)).map(part => el("p", {}, part))));
+  }
+  if ((run.result.prioritized_questions || []).length) {
+    wrapper.append(el("details", {class: "voi-list"},
+      el("summary", {}, "值得继续追问的问题"),
+      el("ol", {}, ...run.result.prioritized_questions.map(item => el("li", {},
+        el("div", {class: "row"}, el("strong", {}, item.title),
+          tag((findingStateNames[item.state] || item.state) + " · 优先度 " + item.priority, "finding-" + item.state)),
+        text(humanizeText(item.question, run.docket)),
+        text("建议补核：" + humanizeText(item.action, run.docket), "muted"))))));
+  }
+  wrapper.append(el("details", {class: "result-details"},
+    el("summary", {}, "查看争点分析和推演工具"),
+    el("div", {class: "finding-list"}, ...run.result.findings.map(finding =>
+      el("details", {},
+        el("summary", {}, el("span", {}, finding.title),
+          tag(findingStateNames[finding.state] || finding.state, "finding-" + finding.state)),
+        scorePanel(finding.evidence_score), ackSummary(finding),
+        text(humanizeText(finding.reason, run.docket)),
+        lawVersionRow(finding.law_versions),
+        text(humanizeText(finding.next, run.docket), "muted")))),
+    counterfactualPanel(run)));
+  if (run.result.chart) {
+    wrapper.append(el("details", {class: "result-chart"},
+      el("summary", {}, "可视化分析 · 争点证据力图表"),
+      chartFigure(run.result.chart, "代码运行生成的图表")));
+  }
+  if (run.parent_id) {
+    wrapper.append(button("和原分支对比", async () => showComparison(await api(runUrl() + "/compare")), "secondary"));
+  }
+  return wrapper;
+}
+function placeholderForRole(role) {
+  if (role === "judge") return "作为审判长，归纳争点、向双方发问，或写出你的评议……";
+  if (role === "witness") return "作为证人，按自己的记忆陈述……";
+  if (role === "expert") return "作为专家辅助人，说明鉴定意见或专业问题……";
+  if (role === "p" || role === "d") return "用自己的话说明事实、主张和理由……";
+  return "像在法庭上发言一样，说出你这一轮最想讲的重点……";
+}
+function renderComposer(run) {
+  const wrap = el("div", {class: "chat-composer"});
+  const automation = state.automation?.id === run.id ? state.automation : null;
+  if (run.result) {
+    wrap.append(el("div", {class: "composer-done"},
+      text("这段对话已经结束。想试另一种说法，可以在任意一条发言上点「改写这条」或「从这里分支」。", "muted"),
+      actions(button("＋ 新对话", openNewConversationDialog, "primary"),
+        run.parent_id ? button("和原分支对比", async () => showComparison(await api(runUrl() + "/compare")), "secondary") : null)));
+    return wrap;
+  }
+  if (automation) {
+    const role = run.next ? roleLabel(run.next.role) : "";
+    wrap.append(el("div", {class: "composer-running"},
+      el("div", {class: "running-copy"},
+        el("span", {class: "spinner", "aria-hidden": "true"}),
+        el("div", {}, el("strong", {}, automation.pause ? "正在暂停" : "正在继续对话"),
+          el("p", {class: "run-progress", "aria-live": "polite"},
+            automation.pause ? "等待当前生成取消…" :
+              (run.next ? role + " · " + run.next.phase + " 正在组织发言…" : "正在整理记录…")))),
+      button("暂停", () => pauseHearing(automation), "secondary")));
+    return wrap;
+  }
+  if (run.next && run.waiting) {
+    const active = run.active_seat || run.next.role;
+    const role = roleLabel(active);
+    const input = area("speech", "", 3000, placeholderForRole(active));
+    input.className = "composer-input";
+    const original = active === "p" ? (run.docket.plaintiff || "") : active === "d" ? (run.docket.defendant || "") : "";
+    const submit = form("发送", data => submitMove(run, String(data.get("speech") || ""), {autoContinue: true}), input);
+    submit.className = "composer-form";
+    wrap.append(el("div", {class: "composer-turn"},
+      el("div", {class: "composer-status"},
+        tag("轮到你 · " + role, "green"),
+        el("span", {class: "muted"}, run.next.phase + (run.next.instruction ? " · " + humanizeText(run.next.instruction, run.docket) : ""))),
+      submit,
+      el("div", {class: "composer-actions"},
+        original ? anchorButton("填入案卷中的原陈述", () => {
+          input.value = original.slice(0, 3000);
+          input.focus();
+        }) : null,
+        button("让 AI 完成这段对话", () => playHearing(run, false), "quiet"),
+        el("span", {class: "run-waiting", "aria-live": "polite", hidden: ""}))));
+    return wrap;
+  }
+  if (run.next) {
+    const role = roleLabel(run.next.role);
+    wrap.append(el("div", {class: "composer-continue"},
+      el("div", {class: "running-copy"},
+        el("div", {}, el("strong", {}, "对话停在这里"),
+          el("p", {class: "muted"}, "下一步：" + role + " · " + run.next.phase + "。",
+            el("span", {class: "run-progress", hidden: ""})))),
+      actions(button("继续对话", () => playHearing(run, true), "primary"),
+        button("单步推进", () => submitMove(run, "", {autoContinue: false}), "secondary"))));
+    return wrap;
+  }
+  wrap.append(el("div", {class: "composer-done"}, text("当前没有可继续的发言节点。", "muted")));
+  return wrap;
 }
 function renderRun(run) {
   const previous = state.run;
-  const oldLog = main.querySelector(".timeline");
-  const openEvents = new Set([...main.querySelectorAll(".statement:has(details[open])")].map(item => item.id));
+  const previousScroll = main.querySelector(".chat-scroll")?.scrollTop;
+  const sameRun = previous?.id === run.id;
   state.run = run;
-  const automation = state.automation?.id === run.id ? state.automation : null;
-  const roleCode = role => role.startsWith("p") ? "plaintiff" : role.startsWith("d") ? "defendant" : role;
-  const speechBody = event => {
-    const points = Array.isArray(event.points) ? event.points.filter(Boolean) : [];
-    const body = outcomeText(String(event.content || "").replace(/^\s*#\s*\d+\s*[，,。:：]?\s*/, "").trim());
-    if (points.length) {
-      const list = el("ol", {class: "speech-points"}, ...points.map(point => el("li", {}, outcomeText(point))));
-      const recap = points.join("").replace(/\s+/g, "");
-      if (body && body.replace(/\s+/g, "") !== recap) {
-        return el("div", {}, list, el("details", {class: "speech-full"},
-          el("summary", {}, "展开完整发言"), text(body, "speech")));
-      }
-      return list;
-    }
-    const lines = body.split(/\n+/).map(line => line.trim()).filter(Boolean);
-    return lines.length > 1 ? el("div", {class: "speech-lines"}, ...lines.map(line => text(line, "speech"))) :
-      text(body, "speech");
-  };
-  const mediaStrip = sources => {
-    const rows = sources.map(evidence => {
-      const material = (state.case?.materials || []).find(item => item.evidence_code === evidence.id);
-      if (!material) return null;
-      const type = material.media_type || "";
-      if (type.startsWith("image/")) {
-        const thumb = el("img", {src: caseUrl() + "/materials/" + material.id + "/file",
-          alt: evidence.id + " 原件", loading: "lazy"});
-        const open = button("", () => previewUpload(material), "evidence-thumb");
-        open.setAttribute("aria-label", "查看原件：" + evidence.name);
-        open.append(thumb);
-        return open;
-      }
-      const action = type.startsWith("audio/") ? "播放音频" :
-        type.startsWith("video/") ? "播放视频" : "查看原件";
-      return button(action + " · " + evidence.id, () => previewUpload(material), "attachment-chip");
-    }).filter(Boolean);
-    return rows.length ? el("div", {class: "evidence-media", "aria-label": "证据附件"}, ...rows) : null;
-  };
-  const summaryStages = [["investigation", "法庭调查"], ["debate", "法庭辩论"]];
-  const stageSummary = run.summaries ? el("details", {class: "stage-summary", open: ""},
-    el("summary", {}, "庭审阶段小结"),
-    ...summaryStages.map(([key, label]) => {
-      const item = run.summaries[key];
-      return item ? el("div", {class: "summary-block"}, el("h3", {}, label),
-        text(item.summary, "speech"),
-        item.points?.length ? el("ol", {}, ...item.points.map(point => el("li", {}, text(point)))) : null) : null;
-    })) : null;
-  const timeline = el("section", {class: "timeline", "aria-label": "庭审时间线"}, stageSummary);
+  const shell = el("div", {class: "chat-shell"});
+  const mainEl = el("section", {class: "chat-main"});
+  const scroll = el("div", {class: "chat-scroll", id: "chat-scroll"});
+  const thread = el("section", {class: "chat-thread", "aria-label": "对话记录"});
+  if (run.summaries) thread.append(stageSummaryView(run));
+  const nodes = new Map((run.nodes || []).map(node => [node.seq, node]));
   let lastPhase;
   for (const event of run.events) {
     if (event.phase !== lastPhase) {
-      timeline.append(el("h2", {class: "phase-marker", "data-phase": event.phase}, event.phase));
+      thread.append(el("div", {class: "phase-marker", "data-phase": event.phase}, el("span", {}, event.phase)));
       lastPhase = event.phase;
     }
-    const sources = event.refs.map(id => run.docket.evidence.find(e => e.id === id)).filter(Boolean);
-    const topic = event.topic ? state.config.topics[event.topic] : null;
-    const reason = run.result?.findings.find(finding => finding.key === event.topic);
-    const displayOrigin = {model: "模型发言", local: "规则模拟", clerk: "庭审记录", human: "你的发言"};
-    const origin = event.automated_seat ? "系统代演" :
-      event.procedural ? "主持决定" + (event.origin === "model" ? " · 模型" : " · 规则") :
-      displayOrigin[event.origin] || "模拟发言";
-    const refs = sources.map(evidence => button(evidence.id + " · " + evidence.name,
-      () => focusProof(evidence.id, run), "reference-chip"));
-    const rag = event.rag;
-    const ragLaws = (rag?.laws || []).map(item => typeof item === "string" ? {code: item} : item);
-    const ragCounters = (rag?.counter_laws || []).map(item => typeof item === "string" ? {code: item} : item);
-    const ragChunks = (rag?.chunks || []).map(item => typeof item === "string" ? {chunk_id: item} : item);
-    const ragCases = (rag?.cases || []).map(item => typeof item === "string" ? {title: item} : item);
-    const lawTag = (item, tone) => tag((state.config.laws[item.code]?.title || item.title || item.code) + " " + item.code +
-      (item.temporal_status === "retroactivity_check" ? " · 需核旧法" : ""), tone);
-    const details = el("details", {class: "statement-basis",
-      open: openEvents.has("turn-" + event.seq) ? "" : null},
-    el("summary", {}, "查看分析依据"),
-    event.analysis_summary ? el("div", {class: "basis-item"},
-      el("strong", {}, "模型论证摘要"), text(event.analysis_summary)) : null,
-    event.procedural ? el("div", {class: "basis-item"}, el("strong", {}, "程序安排"),
-      text(event.direction === "continue" ? "继续辩论" : "进入评议")) : null,
-    topic ? el("div", {class: "basis-item"}, el("strong", {}, "当前争点"), text(topic.question)) : null,
-    event.reply ? el("div", {class: "basis-item"}, el("strong", {}, "回应对象"),
-      anchorButton("查看第 " + event.reply + " 条发言", () => jumpTo(document.getElementById("turn-" + event.reply)))) : null,
-    sources.length ? el("div", {class: "basis-item"}, el("strong", {}, "引用的材料"),
-      ...sources.map(evidence => text(evidence.id + " " + evidence.name + " · " + evidence.text))) : null,
-    ...event.laws.map(id => state.config.laws[id]).filter(Boolean).map(law =>
-      el("div", {class: "basis-item"}, el("strong", {}, "引用的条文"), text(law.title + " · " + law.summary))),
-    rag ? el("div", {class: "basis-item"}, el("strong", {}, "本轮检索"),
-      text((rag.mode === "hybrid" ? "混合检索" : "关键词检索") +
-        (rag.case_date ? " · 案发 " + rag.case_date : "") +
-        " · 支持条文 " + ragLaws.length + " 条" +
-        (ragCounters.length ? " · 对抗反驳 " + ragCounters.length + " 条" : "") +
-        (ragChunks.length ? " · 材料片段 " + ragChunks.length + " 段" : "") +
-        (ragCases.length ? " · 参考类案 " + ragCases.length + " 件" : "")),
-      ragLaws.length ? el("div", {class: "inline-refs"}, ...ragLaws.map(item => lawTag(item))) : null,
-      ragCounters.length ? el("div", {class: "inline-refs"}, ...ragCounters.map(item =>
-        lawTag(item, "amber"))) : null,
-      ragCounters.some(item => item.reason) ? el("div", {class: "basis-note"},
-        ...ragCounters.filter(item => item.reason).map(item => text(item.code + "：" + item.reason, "muted"))) : null,
-      (rag.temporal_warnings || []).length ? el("div", {class: "basis-note"},
-        el("strong", {}, "时间效力提示"),
-        ...rag.temporal_warnings.map(warning => text(warning, "muted"))) : null,
-      ragChunks.length ? text("材料片段：" + ragChunks.map(item => item.chunk_id).join("、"), "muted") : null,
-      ragCases.length ? text("参考类案：" + ragCases.map(item => item.title).join("、"), "muted") : null) : null,
-    reason && event.role === "judge" && event.action === "review" ?
-      el("div", {class: "basis-item"}, el("strong", {}, "闭庭时的规则复核"), text(reason.reason)) : null,
-    !event.procedural && !sources.length && !event.laws.length ? text("本次发言未引用具体材料或条文。", "muted") : null);
-    const role = state.config.roles[event.role];
-    const isMine = (run.seats?.length ? run.seats : [run.seat]).includes(event.role);
-    timeline.append(el("article", {class: "statement " + roleCode(event.role) + (isMine ? " mine" : ""), id: "turn-" + event.seq},
-      el("span", {class: "role-icon", "aria-hidden": "true"}, role.slice(0, 1)),
-      el("div", {class: "statement-content"}, el("header", {class: "meta"},
-        el("strong", {}, role), tag(origin, event.origin === "model" || event.procedural ? "model" : ""),
-        el("span", {class: "sequence"}, "#" + event.seq)),
-      speechBody(event),
-      traceView(event.trace),
-      event.novelty && !event.novelty.is_novel ?
-        el("div", {class: "stale-tag"}, "本轮未引入新证据或法条（与近期辩论相似度 " +
-          Math.round((event.novelty.similarity || 0) * 100) + "%）") : null,
-      mediaStrip(sources), refs.length ? el("div", {class: "inline-refs"}, ...refs) : null,
-      event.role === "clerk" ? null : details)));
+    if (event.role === "clerk") {
+      thread.append(renderSystemMessage(event, run));
+    } else {
+      thread.append(renderMessage(event, run, nodes.get(event.seq)));
+    }
   }
-  const sidebar = el("aside", {class: "hearing-sidebar", "aria-label": "本轮操作"});
-  const canPractice = Boolean(state.case.practice && !run.parent_id);
-  const issued = run.result?.verdict;
-  const result = run.result ? panel("result-hero", el("div", {class: "row"}, el("h2", {}, "模拟宣判结果"),
-    tag(run.parent_id ? "补证推演" : "原庭审", "green"),
-    run.converged ? tag("辩论已收敛 · 提前评议", "amber") : null),
-    text("以下为公开宣判内容；评议意见仅供模拟参考，不作为真实判决。", "muted"),
-    issued?.length ? verdictItems(issued, run) :
-      text("这场历史庭审保存了法官评议。可以按原庭审材料补充生成逐项结果。", "muted"),
-    !issued?.length && run.model_id !== "local" ? button("补充生成模拟判决", async () => {
-      showNotice("正在请法官生成逐项结果…");
-      renderRun(await post(runUrl() + "/verdict"));
-      showNotice("模拟判决已生成。");
-    }, "primary") : null,
-    el("details", {class: "verdict-opinion", open: issued?.length ? null : ""},
-      el("summary", {}, "法官评议全文"), text(outcomeText(run.result.verdict_statement || run.result.opinion), "speech")),
-    run.result.chart ? el("details", {class: "result-chart", open: ""},
-      el("summary", {}, "可视化分析 · 争点证据力图表"),
-      chartFigure(run.result.chart, "各争点证据力参考分（0–100）与当前状态")) : null,
-    run.parent_id ? button("对比原庭审", async () => showComparison(await api(runUrl() + "/compare")), "primary") : null,
-    canPractice ? button("补交材料再推演", async () => {
-      await post(caseUrl() + "/practice-supplement");
-      state.case = await api(caseUrl());
-      showForkForm(run, "add_evidence");
-    }, "primary") : null,
-    (run.result.prioritized_questions || []).length ? el("details", {class: "voi-list"},
-      el("summary", {}, "高价值追问清单 · 按信息价值排序"),
-      el("ol", {}, ...run.result.prioritized_questions.map(item => el("li", {},
-        el("div", {class: "row"}, el("strong", {}, item.title),
-          tag((findingStateNames[item.state] || item.state) + " · 优先度 " + item.priority,
-            "finding-" + item.state)),
-        text(item.question), text("建议补核：" + item.action, "muted"))))) : null,
-    el("div", {class: "finding-list"}, ...run.result.findings.map(finding =>
-      el("details", {}, el("summary", {}, el("span", {}, finding.title), tag(finding.status, "finding-" + finding.state)),
-        scorePanel(finding.evidence_score), ackSummary(finding),
-        text(finding.reason), lawVersionRow(finding.law_versions), text(finding.next, "muted")))),
-    counterfactualPanel(run)) : null;
-  if (run.result) {
-    sidebar.append(panel("next-step", el("h2", {}, "庭审已结束"),
-      text("可以回看发言，或回到某个节点修改陈述和材料。", "muted")));
-  } else if (run.next && automation) {
-    const role = state.config.roles[run.next.role];
-    sidebar.append(panel("next-step turn",
-      el("div", {class: "row"}, el("div", {role: "status", "aria-live": "polite"},
-        el("h2", {}, automation.pause ? "正在暂停" : "正在自动模拟"),
-        text(automation.pause ? "当前发言保存后暂停。" : role + " · " + run.next.phase, "muted")),
-      automation.pause ? null : button("暂停并取消当前回合", async () => {
-        automation.pause = true;
-        renderRun(run);
-        try { await post(caseUrl() + "/runs/" + run.id + "/cancel", {}); } catch {}
-      }, "secondary")),
-      el("p", {class: "run-progress", "aria-live": "polite"},
-        automation.pause ? "正在取消当前回合…" : "正在准备下一步…")));
-  } else if (run.next) {
-    const input = area("speech", "", 3000);
-    const activeSeat = run.active_seat || run.seat;
-    const original = activeSeat[0] === "p" ? run.docket.plaintiff : run.docket.defendant;
-    const next = run.waiting ?
-      form("提交发言", data => submitMove(run, data.get("speech")),
-        label(activeSeat === run.seat ? "你的发言" : roleLabel(activeSeat) + " 的发言（由你在本机热座代述）", input), hint("可直接填写，也可先填入案卷中的原陈述再修改。"),
-        run.next.action === "statement" ? anchorButton("填入案卷中的陈述", () => {
-          input.value = original.slice(0, 3000);
-          input.focus();
-        }) : null) :
-      button("让下一位继续发言", () => submitMove(run, ""), "primary");
-    sidebar.append(panel("next-step turn", tag(run.waiting ? "轮到你了 · " + roleLabel(activeSeat) : run.next.phase, "green"),
-      el("h2", {}, run.waiting ? "请说明你的情况" : roleLabel(run.next.role) + " 发言"),
-      text(run.waiting ? run.next.instruction : "点击按钮由系统继续推进到下一位发言。", "muted"), next,
-      anchorButton("一键完成剩余庭审", () => playHearing(run)),
-      el("p", {class: "run-waiting", "aria-live": "polite", hidden: ""})));
+  if (run.result) thread.append(renderResultCard(run));
+  scroll.append(thread);
+  mainEl.append(buildChatHeader(run), scroll, renderComposer(run));
+  const aside = el("aside", {class: "case-sidebar"});
+  const backdrop = el("button", {type: "button", class: "sidebar-backdrop", "aria-label": "关闭案卷材料"}, "×");
+  backdrop.addEventListener("click", () => setSidebar(false));
+  shell.append(mainEl, aside, backdrop);
+  screen("chat-screen", shell);
+  drawSidebar(aside);
+  drawConversationRail();
+  if (!sameRun || previous?.revision !== run.revision) {
+    requestAnimationFrame(() => { scroll.scrollTop = scroll.scrollHeight; });
+  } else if (previousScroll != null) {
+    scroll.scrollTop = previousScroll;
   }
-  const inspector = el("aside", {class: "inspector", "aria-label": "案卷材料"});
-  const desk = el("section", {class: "hearing-desk"},
-    el("div", {class: "hearing-tabs"}, el("h2", {}, "庭审笔录"),
-      tag(run.result ? "已结束" : "进行中", "model"),
-      el("span", {class: "round-count", "aria-label": "庭审进度"},
-        "已辩论 " + (run.debated || 0) + " 轮" + (run.adaptive && !run.result ? " · 法官主持" : "")),
-      result ? anchorButton("查看模拟判决", () => jumpTo(result)) : null,
-      !automation && run.revision > (run.fork_revision ?? 0) ? anchorButton("选择节点", () => showForkForm(run)) : null),
-    timeline, sidebar);
-  if (result) result.id = "hearing-result";
-  const seats = run.seats?.length ? run.seats : [run.seat];
-  const subtitle = seats.length > 1 ? "模拟庭审 · 本机热座：" + seats.map(roleLabel).join("、") :
-    "模拟庭审 · 我是" + (seats[0].length > 1 ? roleLabel(seats[0]) : sideName(seats[0]));
-  screen("hearing-screen", anchorButton("返回案卷", () => openCase(state.case.id)),
-    heading(run.docket.title, subtitle), result,
-    el("div", {class: "hearing-grid"}, desk, inspector));
-  drawInspector(inspector, run);
-  const phases = [...new Set(run.events.map(event => event.phase).concat(run.next ? [run.next.phase] : []))];
-  stages.replaceChildren(el("p", {}, "庭审进程"), ...phases.map(phase =>
-    button(phase, () => jumpTo([...timeline.querySelectorAll(".phase-marker")].findLast(marker => marker.dataset.phase === phase)
-      || desk.querySelector(".next-step")), "rail-phase" + (phase === run.next?.phase ? " current" : ""))));
-  if (previous?.id === run.id && previous.revision !== run.revision && !run.result) {
-    timeline.scrollTop = timeline.scrollHeight;
-  } else if (previous?.id === run.id && oldLog) {
-    timeline.scrollTop = oldLog.scrollTop;
+}
+function buildChatHeader(run) {
+  const seats = mySeats(run);
+  const conversationName = run.parent_id ? branchLabel(run.change) : "主对话";
+  const info = el("div", {class: "chat-title"},
+    anchorButton("‹ 我的案件", listCases),
+    el("div", {},
+      el("h1", {}, run.docket.title),
+      el("div", {class: "chat-meta"},
+        tag(kindNames[run.docket.kind] || "民事争议", "green"),
+        tag(conversationName),
+        tag(seats.length ? seatsText(seats) : "全部由 AI 演绎", seats.length ? "" : "model"),
+        run.result ? tag("已结束") : tag("进行中" + (run.debated ? " · 已辩论 " + run.debated + " 轮" : ""), "amber"))));
+  const orderedRuns = [...(state.case.runs || [])].sort((a, b) =>
+    String(a.created_at || "").localeCompare(String(b.created_at || "")));
+  const runNumbers = new Map(orderedRuns.map((item, index) => [item.id, index + 1]));
+  const selectNode = el("select", {class: "mobile-conversation-select", "aria-label": "切换对话"},
+    ...orderedRuns.slice().reverse().map(item => el("option", {value: item.id},
+      "对话 " + (runNumbers.get(item.id) || "") + (item.parent_id ? " · " + branchLabel(item.change) : "") +
+      (item.completed ? " · 已结束" : " · 进行中"))));
+  selectNode.value = run.id;
+  selectNode.addEventListener("change", handler(async () => {
+    const loaded = await api(caseUrl() + "/runs/" + selectNode.value);
+    state.automation = null;
+    renderRun(loaded);
+  }));
+  const tools = el("div", {class: "chat-tools"},
+    selectNode,
+    button("＋ 新对话", openNewConversationDialog, "primary"),
+    button("案卷材料", toggleSidebar, "secondary"));
+  return el("header", {class: "chat-header"}, info, tools);
+}
+function renderEmptyCase() {
+  const shell = el("div", {class: "chat-shell"});
+  const mainEl = el("section", {class: "chat-main"});
+  const header = el("header", {class: "chat-header"},
+    el("div", {class: "chat-title"},
+      anchorButton("‹ 我的案件", listCases),
+      el("div", {}, el("h1", {}, state.case.docket.title),
+        el("div", {class: "chat-meta"},
+          tag(kindNames[state.case.docket.kind] || "民事争议", "green"),
+          tag("还没有对话")))),
+    el("div", {class: "chat-tools"},
+      button("＋ 新对话", openNewConversationDialog, "primary"),
+      button("案卷材料", toggleSidebar, "secondary")));
+  const empty = el("div", {class: "empty-conversation"},
+    el("span", {class: "eyebrow"}, "开始一段对话"),
+    el("h2", {}, "选择你要扮演的角色，其余交给 AI"),
+    text("你可以只旁听，让 AI 分别扮演审判长、原告、被告、双方代理人、证人和专家辅助人；也可以勾选任意角色，在轮到你时亲自发言。", "muted"),
+    actions(button("开始第一段对话", openNewConversationDialog, "primary"),
+      button("编辑案件信息", () => showCaseForm(state.case), "secondary"),
+      button("上传材料", () => {
+        setSidebar(true);
+        const drawer = main.querySelector(".upload-drawer");
+        if (drawer) { drawer.open = true; drawer.scrollIntoView({block: "nearest"}); }
+      }, "quiet")),
+    el("div", {class: "role-hints"},
+      ...["审判长", "原告", "被告", "原告代理人", "被告代理人", "证人", "专家辅助人"].map(name =>
+        el("span", {class: "role-hint"}, name))));
+  mainEl.append(header, empty);
+  const aside = el("aside", {class: "case-sidebar"});
+  const backdrop = el("button", {type: "button", class: "sidebar-backdrop", "aria-label": "关闭案卷材料"}, "×");
+  backdrop.addEventListener("click", () => setSidebar(false));
+  shell.append(mainEl, aside, backdrop);
+  screen("chat-screen", shell);
+  drawSidebar(aside);
+  drawConversationRail();
+}
+async function openCase(id) {
+  state.config = state.config || await api("/api/config");
+  state.case = await api("/api/cases/" + id);
+  state.run = null;
+  state.automation = null;
+  state.sideTab = "proofs";
+  navigation();
+  const latest = state.case.runs?.[0];
+  if (latest) {
+    try {
+      const run = await api(caseUrl() + "/runs/" + latest.id);
+      if (state.case?.id === id) return renderRun(run);
+    } catch (error) {
+      showNotice(error.message, true);
+    }
   }
-  if (run.result && previous?.id === run.id && !previous.result) main.scrollTop = 0;
+  if (state.case?.id === id) renderEmptyCase();
+}
+async function refreshCase() {
+  if (!state.case) return;
+  state.case = await api("/api/cases/" + state.case.id);
+  navigation();
+}
+function drawConversationRail() {
+  if (!state.case) { stages.replaceChildren(); return; }
+  const runs = [...(state.case.runs || [])].sort((a, b) =>
+    String(a.created_at || "").localeCompare(String(b.created_at || "")));
+  if (!runs.length) {
+    stages.replaceChildren(el("p", {}, "本案对话"), el("p", {class: "rail-empty"}, "还没有对话"));
+    return;
+  }
+  const ids = new Set(runs.map(item => item.id));
+  const roots = runs.filter(item => !item.parent_id || !ids.has(item.parent_id));
+  const rootNumber = new Map(roots.map((item, index) => [item.id, index + 1]));
+  const children = new Map();
+  for (const item of runs) {
+    if (rootNumber.has(item.id)) continue;
+    const list = children.get(item.parent_id) || [];
+    list.push(item);
+    children.set(item.parent_id, list);
+  }
+  const tree = el("div", {class: "conversation-tree"});
+  const order = new Map(runs.map((item, index) => [item.id, index + 1]));
+  const walk = (item, depth, rootIndex) => {
+    const number = order.get(item.id) || rootIndex;
+    const labelText = "对话 " + number;
+    const stateText = item.completed ? "已结束" : "进行中";
+    const sub = item.parent_id ? branchLabel(item.change) + " · " + stateText :
+      seatsText(Array.isArray(item.seats) ? item.seats : (item.seat && item.seat !== "court" ? [item.seat] : []));
+    const row = el("button", {
+      type: "button",
+      class: "conversation-item depth-" + Math.min(depth, 4) + (state.run?.id === item.id ? " active" : ""),
+      title: labelText + " · " + sub,
+    }, el("span", {class: "conversation-dot " + (item.completed ? "done" : "live")}),
+      el("span", {class: "conversation-copy"}, el("strong", {}, labelText), el("small", {}, sub)));
+    row.addEventListener("click", handler(async () => {
+      if (state.run?.id === item.id) return;
+      const loaded = await api(caseUrl() + "/runs/" + item.id);
+      state.automation = null;
+      renderRun(loaded);
+    }));
+    tree.append(row);
+    for (const child of children.get(item.id) || []) walk(child, depth + 1, rootIndex);
+  };
+  for (const root of roots) walk(root, 0, rootNumber.get(root.id));
+  stages.replaceChildren(el("p", {}, "本案对话"), tree);
+}
+function setSidebar(open) {
+  const shell = main.querySelector(".chat-shell");
+  if (!shell) return;
+  const mobile = window.matchMedia("(max-width: 980px)").matches;
+  if (mobile) {
+    shell.classList.toggle("sidebar-open", open);
+  } else {
+    shell.classList.toggle("sidebar-collapsed", !open);
+  }
+}
+function toggleSidebar() {
+  const shell = main.querySelector(".chat-shell");
+  if (!shell) return;
+  const mobile = window.matchMedia("(max-width: 980px)").matches;
+  const open = mobile ? !shell.classList.contains("sidebar-open") : shell.classList.contains("sidebar-collapsed");
+  setSidebar(open);
+}
+function drawSidebar(aside) {
+  if (!state.case) return;
+  const docket = state.case.docket;
+  const head = el("div", {class: "sidebar-head"},
+    el("div", {}, el("h2", {}, "案卷材料"), el("small", {class: "muted"}, docket.evidence.length + " 份材料")),
+    button("收起", () => setSidebar(false), "quiet"));
+  const tab = (key, title) => button(title, () => {
+    state.sideTab = key;
+    drawSidebar(aside);
+  }, "inspector-button" + (state.sideTab === key ? " current" : ""));
+  const tabs = el("div", {class: "sidebar-tabs"},
+    tab("proofs", "材料（" + docket.evidence.length + "）"), tab("statements", "陈述与案件"));
+  const body = el("div", {class: "sidebar-body"});
+  if (state.sideTab === "statements") {
+    body.append(
+      el("section", {class: "case-side"}, el("h3", {}, "原告陈述"), text(docket.plaintiff || "", "speech")),
+      el("section", {class: "case-side"}, el("h3", {}, "被告陈述"), text(docket.defendant || "", "speech")),
+      button("编辑案件信息", () => showCaseForm(state.case), "secondary"),
+      el("section", {class: "ack-slot"},
+        button("检查疑似自认", async () => {
+          const report = await post("/api/hearing", {...docket, use_model: false});
+          const result = ackReviewPanel(state.case, report);
+          body.querySelector(".ack-slot").replaceChildren(result || text("没有发现需要复核的自认提示。", "muted"));
+        }, "secondary")));
+  } else {
+    const entries = evidenceEntries(docket, true);
+    body.append(...(entries.length ? entries : [text("还没有材料。可以在下方上传附件并登记。", "muted")]));
+    const upload = form("上传附件", async data => {
+      const file = data.get("file");
+      if (!file?.size) throw new Error("请先选择要上传的附件。");
+      await api(caseUrl() + "/materials?name=" + encodeURIComponent(file.name), {method: "POST", file});
+      await refreshCase();
+      if (state.run) renderRun(await api(caseUrl() + "/runs/" + state.run.id));
+      else renderEmptyCase();
+    }, label("选择图片、PDF、CSV 流水、文本或音视频",
+      el("input", {name: "file", type: "file",
+        accept: ".jpg,.jpeg,.png,.webp,.bmp,.pdf,.csv,.txt,.mp3,.wav,.m4a,.mp4,.webm"})));
+    body.append(el("details", {class: "upload-drawer"},
+      el("summary", {}, "＋ 上传新附件（图片 / PDF / CSV / 音视频）"), upload));
+    if (state.case.practice) {
+      const supplement = state.case.practice.supplement || {};
+      const unlocked = docket.evidence.some(item => item.id === supplement.id);
+      body.append(el("section", {class: "practice-note-side"},
+        el("strong", {}, "补证练习"),
+        text(unlocked ? "补充材料已经解锁，可以回到任意节点改写或补交。" : "完成一段对话后，可以解锁一份补充材料再推演。", "muted"),
+        unlocked ? tag("补充材料已解锁", "green") : button("解锁补充材料", async () => {
+          const added = await post(caseUrl() + "/practice-supplement");
+          await refreshCase();
+          showNotice("已解锁《" + added.name + "》。");
+          if (state.run) renderRun(await api(caseUrl() + "/runs/" + state.run.id));
+          else renderEmptyCase();
+        }, "secondary")));
+    }
+    body.append(el("details", {class: "case-tools"}, el("summary", {}, "更多案件操作"), actions(
+      button("导出案卷和对话记录", exportCase),
+      button("生成 1 小时 MCP 令牌", async () => {
+        const result = await post(caseUrl() + "/mcp-token");
+        const dialog = showDialog("token-dialog", el("div", {class: "dialog-card"},
+          el("h2", {}, "本案 MCP 令牌"),
+          text("用于授予本案已提交材料的只读访问权限，新令牌会使旧令牌失效。", "muted"),
+          el("pre", {}, result.token),
+          actions(anchorButton("关闭", () => dialog.close()))));
+      }),
+      button("编辑案件信息", () => showCaseForm(state.case)),
+      button("删除案件", async () => {
+        if (!confirm("删除此案件、附件及其全部对话记录？")) return;
+        await api(caseUrl(), {method: "DELETE"});
+        await listCases();
+      }, "danger"))));
+  }
+  aside.replaceChildren(head, tabs, body);
+}
+function ackReviewPanel(caseData, report) {
+  const rows = (report?.findings || []).filter(finding => finding.ack_status);
+  if (!rows.length) return null;
+  const apply = async (key, decision) => {
+    const docket = JSON.parse(JSON.stringify(caseData.docket));
+    docket.ack_overrides = {...(docket.ack_overrides || {})};
+    if (decision) docket.ack_overrides[key] = decision;
+    else delete docket.ack_overrides[key];
+    await api("/api/cases/" + caseData.id, {method: "PUT", data: {seat: caseData.seat, docket}});
+    await openCase(caseData.id);
+  };
+  return panel("ack-review", el("h2", {}, "疑似自认复核"),
+    text("陈述中疑似承认对己不利事实的内容，需要由你确认或驳回；未经确认不按自认认定。", "muted"),
+    ...rows.map(finding => el("div", {class: "ack-item"},
+      el("div", {class: "row"}, el("strong", {}, finding.title),
+        tag(ackNames[finding.ack_status] || finding.ack_status,
+          finding.ack_status === "confirmed" ? "green" : finding.ack_status === "pending" ? "amber" : "")),
+      finding.acknowledgment ? text("原话：" + finding.acknowledgment) : null,
+      el("div", {class: "actions"},
+        finding.ack_status === "pending" ? button("确认构成自认", () => apply(finding.key, "confirmed")) : null,
+        finding.ack_status === "pending" ? button("驳回自认提示", () => apply(finding.key, "rejected")) : null,
+        finding.ack_status !== "pending" ? button("恢复待核", () => apply(finding.key, null), "quiet") : null))));
+}
+async function exportCase() {
+  const data = await api(caseUrl() + "/export");
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type: "application/json"}));
+  const download = el("a", {href: url, download: "tingsong-" + state.case.id + ".json"});
+  download.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function focusProof(id, run) {
+  if (!state.case) return;
+  state.sideTab = "proofs";
+  const aside = main.querySelector(".case-sidebar");
+  if (aside) drawSidebar(aside);
+  setSidebar(true);
+  const item = [...main.querySelectorAll("[data-evidence]")].find(entry => entry.dataset.evidence === id);
+  if (item) {
+    const details = item.querySelector("details");
+    if (details) details.open = true;
+    jumpTo(item);
+  }
 }
 function jumpTo(element) {
   if (!element) return;
@@ -1046,31 +1244,103 @@ function jumpTo(element) {
   element.classList.remove("flash-focus");
   requestAnimationFrame(() => element.classList.add("flash-focus"));
 }
-function drawInspector(inspector, run) {
-  const renderTab = (key, name) => button(name, () => {
-    state.inspector = key;
-    drawInspector(inspector, run);
-  }, "inspector-button" + (state.inspector === key ? " current" : ""));
-  const entries = evidenceEntries(run.docket);
-  inspector.replaceChildren(el("div", {class: "inspector-heading"}, el("h2", {}, "案卷材料")),
-    el("div", {class: "inspector-tabs"}, renderTab("proofs", "证据 " + run.docket.evidence.length), renderTab("statements", "双方陈述")),
-    el("div", {class: "inspector-body"}, ...(state.inspector === "proofs" ? entries.length ? entries :
-      [text("本次庭审尚未登记证据。", "muted")] : [
-        el("section", {class: "case-side"}, el("h3", {}, "原告"), text(run.docket.plaintiff, "speech")),
-        el("section", {class: "case-side"}, el("h3", {}, "被告"), text(run.docket.defendant, "speech")),
-      ])));
+function openNewConversationDialog() {
+  if (!state.config || !state.case) return;
+  const model = state.config.model;
+  const docket = state.case.docket;
+  const hasWitness = docket.evidence.some(item => item.category === "witness");
+  const hasExpert = docket.evidence.some(item => item.category === "expert");
+  const roles = [
+    ["judge", "审判长", "主持庭审、发问与评议", true],
+    ["p", "原告", "陈述事实与诉讼请求", true],
+    ["d", "被告", "陈述事实与答辩意见", true],
+    ["p_lawyer", "原告代理人", "举证质证、发表辩论意见", true],
+    ["d_lawyer", "被告代理人", "质证、反驳与辩论", true],
+    ["witness", "证人", "转述证人材料", hasWitness],
+    ["expert", "专家辅助人", "说明鉴定意见", hasExpert],
+  ];
+  const roleCards = roles.map(([key, name, desc, enabled]) => {
+    const checkbox = el("input", {type: "checkbox", name: "roles", value: key, ...(enabled ? {} : {disabled: ""})});
+    return el("label", {class: "role-option" + (enabled ? "" : " disabled")},
+      checkbox, el("span", {}, el("strong", {}, name), el("small", {}, enabled ? desc : "本案没有对应材料，不会出现这个角色")));
+  });
+  const web = checkRow("web", "让角色在对话中检索公开法律资料", "没有配置检索服务时会自动跳过。", true);
+  const codeNet = checkRow("code_network", "允许角色编写的 Python 访问网络", "默认关闭，推荐保持关闭。", false);
+  const consent = model.external ?
+    checkRow("consent", "同意向模型发送案卷文本与对话记录", "案卷陈述、材料摘录与庭审记录会发送给当前配置的模型服务。", false) : null;
+  const modelStatus = el("div", {class: "model-status"},
+    tag(model.available ? "模型已就绪" : "模型未配置", model.available ? "green" : "amber"),
+    el("span", {}, model.available ? "当前模型 · " + model.model : "请先配置 DeepSeek API Key 或自研模型"));
+  const dialog = el("dialog", {class: "app-dialog"});
+  const submit = form("开始对话", async data => {
+    if (!model.available) throw new Error("请先配置模型后再开始对话。");
+    if (model.external && !data.has("consent")) throw new Error("请先勾选同意向模型发送案卷文本。");
+    const seats = data.getAll("roles");
+    const run = await post(caseUrl() + "/runs", {
+      use_model: true, consent: data.has("consent"), seats, all_ai: seats.length === 0,
+      web_search: data.has("web"), code_network: data.has("code_network"),
+    });
+    dialog.close();
+    await refreshCase();
+    renderRun(run);
+    showNotice(seats.length ? "对话已开始。轮到你时会停下来等你发言。" : "对话已开始，AI 会完成整段演绎。");
+    if (run.next && !run.result && !run.waiting) await playHearing(run, true);
+  }, el("fieldset", {class: "role-picker"},
+      el("legend", {}, "你想亲自扮演哪些角色？"),
+      el("p", {class: "muted"}, "可以一个都不选，由 AI 完成整段对话；也可以勾选任意角色，在轮到你时亲自发言。"),
+      el("div", {class: "role-grid"}, ...roleCards)),
+    el("div", {class: "dialog-options"}, web, codeNet, consent),
+    modelStatus);
+  dialog.append(el("div", {class: "dialog-card wide-dialog"},
+    el("h2", {}, "开始一段新对话"),
+    text(docket.title, "muted"),
+    submit,
+    actions(anchorButton("取消", () => dialog.close()))));
+  dialog.addEventListener("click", event => { if (event.target === dialog) dialog.close(); });
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
 }
-function focusProof(id, run) {
-  const inspector = main.querySelector(".inspector");
-  state.inspector = "proofs";
-  drawInspector(inspector, run);
-  const item = [...inspector.querySelectorAll("[data-evidence]")].find(entry => entry.dataset.evidence === id);
-  if (item) item.querySelector("details").open = true;
-  jumpTo(item);
+function openRewriteDialog(run, event, node) {
+  const original = humanizeText(event.content, run.docket);
+  const input = area("value", original, 3000);
+  const dialog = el("dialog", {class: "app-dialog"});
+  const submit = form("创建分支并继续", async data => {
+    const value = String(data.get("value") || "").trim();
+    if (!value) throw new Error("请填写改写后的发言。");
+    const updated = await post(caseUrl() + "/runs/" + run.id + "/branch",
+      {event_seq: event.seq, mode: "rewrite", value});
+    dialog.close();
+    await refreshCase();
+    state.automation = null;
+    renderRun(updated);
+    showNotice("已改写这条发言，并创建了一段新分支对话。");
+    if (updated.next && !updated.result && !updated.waiting) await playHearing(updated, true);
+  }, label("改写后的发言（以「" + roleLabel(event.role) + "」的身份说出）", input));
+  dialog.append(el("div", {class: "dialog-card wide-dialog"},
+    el("h2", {}, "改写这条发言"),
+    text("会保留这条之前的全部对话记录，用你的版本替换这条发言，并创建一段新分支对话；后面的发言由 AI 接着演绎。", "muted"),
+    submit,
+    actions(anchorButton("取消", () => dialog.close()))));
+  dialog.addEventListener("click", e => { if (e.target === dialog) dialog.close(); });
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  input.focus();
 }
-async function playHearing(run) {
-  if (!run.next || state.automation?.id === run.id || main.querySelector(".run-waiting:not([hidden])")) return;
-  const job = {id: run.id, caseId: state.case.id, pause: false};
+async function branchFromEvent(run, event, node) {
+  const child = await post(caseUrl() + "/runs/" + run.id + "/branch",
+    {event_seq: event.seq, mode: "continue"});
+  await refreshCase();
+  state.automation = null;
+  renderRun(child);
+  showNotice("已从这条发言创建新分支，继续在新对话里演绎。");
+  if (child.next && !child.result && !child.waiting) await playHearing(child, true);
+}
+async function playHearing(run, untilHuman = true) {
+  if (!run?.next || state.automation?.id === run.id) return;
+  if (untilHuman && run.waiting) return;
+  const job = {id: run.id, caseId: state.case.id, pause: false, untilHuman};
   const path = caseUrl() + "/runs/" + job.id + "/advance";
   const progressPath = caseUrl() + "/runs/" + job.id + "/progress";
   const isOpen = () => state.case?.id === job.caseId && state.run?.id === job.id;
@@ -1086,7 +1356,8 @@ async function playHearing(run) {
     } catch {}
   }
   try {
-    while (current.next && !job.pause && isOpen() && state.automation === job) {
+    while (current.next && !current.result && !job.pause && isOpen() && state.automation === job) {
+      if (untilHuman && current.waiting) break;
       const timer = setInterval(pollProgress, 700);
       pollProgress();
       try {
@@ -1103,95 +1374,65 @@ async function playHearing(run) {
     if (state.automation === job) {
       state.automation = null;
       if (isOpen()) {
+        try { await refreshCase(); } catch {}
         renderRun(current);
-        if (job.pause && current.next) showNotice("已暂停并取消当前回合。可以继续自动模拟。");
+        if (job.pause && current.next) showNotice("已暂停。之后可以点「继续对话」。");
       }
     }
   }
 }
-async function submitMove(run, speech) {
-  if (run.waiting && !speech?.trim()) throw new Error("请先填写发言。");
+async function pauseHearing(job) {
+  if (!job || job.pause) return;
+  job.pause = true;
+  try { await post(caseUrl() + "/runs/" + job.id + "/cancel", {}); } catch {}
+  if (state.automation === job && state.run?.id === job.id) renderRun(state.run);
+}
+async function submitMove(run, speech, {autoContinue = true} = {}) {
+  if (run.waiting && !speech.trim()) throw new Error("请先填写你想说的话。");
   const pending = main.querySelector(".run-waiting");
-  pending.hidden = false;
-  pending.textContent = run.waiting ? "正在保存你的发言…" : state.config.roles[run.next.role] + "正在生成本轮发言…";
+  if (pending) {
+    pending.hidden = false;
+    pending.textContent = run.waiting ? "正在保存你的发言…" : "正在生成下一条发言…";
+  }
   try {
-    renderRun(await post(runUrl() + "/advance", {revision: run.revision, speech}));
-  } finally {
-    pending.hidden = true;
-  }
-}
-function showForkForm(run, preferredMode = "speech") {
-  const start = run.fork_revision ?? 0;
-  const myRoles = new Set(run.seats?.length ? run.seats : [run.seat]);
-  const mySides = new Set([...myRoles].map(role => role[0]));
-  const checkpoints = run.events.filter(event => event.role !== "clerk" && !event.procedural).slice(start);
-  const firstOwn = checkpoints.findIndex(event => myRoles.has(event.role));
-  const firstDebate = checkpoints.findIndex(event => event.role.endsWith("_lawyer"));
-  const defaultIndex = preferredMode === "add_evidence" && firstDebate >= 0 ? firstDebate : Math.max(0, firstOwn);
-  const node = select("revision", checkpoints.map((event, index) => [
-    String(start + index), "#" + event.seq + " · " + event.phase + " · " + state.config.roles[event.role],
-  ]), String(start + defaultIndex));
-  const mode = select("mode", [["speech", "修改我方陈述"], ["add_evidence", "补交一份已确认材料"],
-    ["exclude_evidence", "暂时排除一份材料"]], preferredMode);
-  const value = area("speech", "", 3000);
-  const evidence = select("evidence", []);
-  const speechLabel = label("替换后的陈述", value);
-  const evidenceLabel = label("选择材料", evidence);
-  let requestIndex = 0;
-  async function sync() {
-    const request = ++requestIndex;
-    const {role, content} = checkpoints[node.selectedIndex] || {};
-    mode.options[0].disabled = !myRoles.has(role);
-    if (mode.value === "speech" && !myRoles.has(role)) mode.value = "add_evidence";
-    speechLabel.hidden = mode.value !== "speech";
-    evidenceLabel.hidden = mode.value === "speech";
-    value.value = myRoles.has(role) ? content : "";
-    if (mode.value === "speech") return;
-    evidence.replaceChildren(el("option", {value: ""}, "正在加载该节点的材料…"));
-    try {
-      const checkpoint = await api(runUrl() + "/checkpoints/" + node.value);
-      if (request !== requestIndex) return;
-      const original = new Set(checkpoint.evidence.map(item => item.id));
-      const entries = mode.value === "add_evidence" ?
-        state.case.docket.evidence.filter(item => mySides.has(item.side) && !original.has(item.id)) : checkpoint.evidence;
-      evidence.replaceChildren(...entries.map(item => el("option", {value: item.id}, item.id + " " + item.name)));
-      if (!entries.length) evidence.append(el("option", {value: ""}, "该节点没有可选材料"));
-    } catch (error) {
-      if (request === requestIndex) showNotice(error.message, true);
+    const updated = await post(caseUrl() + "/runs/" + run.id + "/advance", {revision: run.revision, speech});
+    await refreshCase();
+    if (state.run?.id !== run.id) return;
+    renderRun(updated);
+    if (autoContinue && updated.next && !updated.result && !updated.waiting) {
+      await playHearing(updated, true);
     }
+  } finally {
+    if (pending) pending.hidden = true;
   }
-  mode.addEventListener("change", sync);
-  node.addEventListener("change", sync);
-  const submit = form("创建推演并继续", async data => {
-    const value = data.get("mode") === "speech" ? data.get("speech") : data.get("evidence");
-    if (!value?.trim()) throw new Error("请填写陈述或选择一份材料。");
-    renderRun(await post(runUrl() + "/fork", {revision: Number(data.get("revision")), mode: data.get("mode"), value}));
-  }, label("从哪轮开始", node), label("这一轮改变什么", mode), speechLabel, evidenceLabel);
-  screen("form-screen", heading("从这里再试一次", "选择一个节点，只改一项，再看模拟结果有什么变化。"),
-    panel("paper-form", submit, anchorButton("返回庭审", () => renderRun(run))));
-  sync();
 }
-function showComparison(data) {
+async function showComparison(data) {
   const describe = (part, title) => el("div", {class: "comparison-cell"},
-    el("div", {class: "meta"}, title, tag(part.status, "finding-" + part.state)),
-    text(part.reason), [...part.positive, ...part.negative].length ?
-      text("涉及材料 · " + [...part.positive, ...part.negative].join("、"), "muted") : null);
-  const explanations = {speech: "修改己方陈述", add_evidence: "补交材料", exclude_evidence: "暂时排除材料"};
-  const changeText = explanations[data.change.mode] + " · " + data.change.value;
+    el("div", {class: "meta"}, title, tag(findingStateNames[part.state] || part.state, "finding-" + part.state)),
+    text(humanizeText(part.reason, state.run?.docket)),
+    [...part.positive, ...part.negative].length ?
+      text("涉及材料 · " + [...part.positive, ...part.negative].map(id => {
+        const evidence = state.run?.docket?.evidence?.find(item => item.id === id);
+        return evidence ? "《" + evidence.name + "》" : "";
+      }).filter(Boolean).join("、"), "muted") : null);
+  const explanation = branchLabel(data.change);
   const ordered = data.findings.slice().sort((a, b) => Number(b.changed) - Number(a.changed));
   const changeCount = ordered.filter(item => item.changed).length;
-  screen("comparison-screen", anchorButton("‹ 返回庭审", () => renderRun(state.run)),
-    heading("两次庭审对比", changeCount ? changeCount + " 个争点的判断或依据发生变化。" : "本次调整未改变争点判断或依据。"),
-    panel("compare-change", el("h2", {}, "本次调整"), text(changeText, "speech")),
+  screen("comparison-screen", anchorButton("‹ 返回对话", () => renderRun(state.run)),
+    heading("两段对话对比", changeCount ? changeCount + " 个争点的判断或依据发生变化。" : "本次调整未改变争点判断或依据。"),
+    panel("compare-change", el("h2", {}, "本次调整"), text(explanation, "speech"),
+      data.change?.value ? text(humanizeText(data.change.value, state.run?.docket), "speech muted") : null),
     el("div", {class: "compare-pair"},
-      panel("compare-summary", el("h2", {}, "原庭审"),
-        data.verdict_before?.length ? verdictItems(data.verdict_before) : text(data.before)),
-      panel("compare-summary newer", el("h2", {}, "本次推演"),
-        data.verdict_after?.length ? verdictItems(data.verdict_after) : text(data.after))),
+      panel("compare-summary", el("h2", {}, "原对话"),
+        data.verdict_before?.length ? verdictItems(data.verdict_before, state.run) :
+          text(humanizeText(data.before, state.run?.docket))),
+      panel("compare-summary newer", el("h2", {}, "本次分支"),
+        data.verdict_after?.length ? verdictItems(data.verdict_after, state.run) :
+          text(humanizeText(data.after, state.run?.docket)))),
     el("section", {"aria-label": "逐项对比"}, el("h2", {}, "逐项对比"),
       ...ordered.map(item => panel("comparison-row", el("div", {class: "row"},
         el("h3", {}, item.title), item.changed ? tag("有变化", "amber") : null),
-        el("div", {class: "compare-pair"}, describe(item.before, "原庭审"), describe(item.after, "本次推演"))))));
+        el("div", {class: "compare-pair"}, describe(item.before, "原对话"), describe(item.after, "本次分支"))))));
 }
 async function init() {
   try {
