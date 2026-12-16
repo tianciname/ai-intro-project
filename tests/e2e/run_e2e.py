@@ -586,7 +586,7 @@ def main():
                     payload = {"revision": run["revision"], "speech": "我补充说明：对方到期未归还借款，请依转账流水认定。"}
                     human_done = True
                 s2, _, run = main.post(path + "/advance", payload)
-                assert s2 == 200, (s2, run)
+                assert s2 == 200, (steps, s2, run)
             assert run.get("result"), "庭审未在 40 步内结束"
             assert steps >= 1
             s3, _, restored = main.get(path)

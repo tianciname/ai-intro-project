@@ -5,8 +5,9 @@ from unittest.mock import patch
 
 from court import persistent
 from court.hearing import simulate
-from court.live import schedule
+from court.live import Room, schedule
 from court.provider import Provider, generate
+from court.schemas import Docket
 from court.server import EXAMPLES
 
 
@@ -49,6 +50,13 @@ class ProgressRegistryTest(unittest.TestCase):
                 generate(Provider(model="test"), step, EXAMPLES[0], [], simulate(EXAMPLES[0]),
                          cancel_event=event)
         self.assertIn("取消", str(ctx.exception))
+
+    def test_snapshot_records_role_skill_versions(self):
+        room = Room(Docket.model_validate(EXAMPLES[0]), "judge", schedule(1))
+        data = persistent.snapshot(room, {})
+        self.assertEqual(set(data["skills"]), {"court-procedure", "court-judge", "court-lawyer"})
+        self.assertEqual(data["skills"]["court-judge"]["version"], "2026-12-16")
+        self.assertEqual(len(data["skills"]["court-lawyer"]["sha256"]), 12)
 
 
 if __name__ == "__main__":

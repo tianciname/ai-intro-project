@@ -62,6 +62,43 @@ class PromptConfig(unittest.TestCase):
         lawyer = prompts.system_prompt("p_lawyer", "debate")
         self.assertIn("辩论与质证", lawyer)
 
+    def test_role_skill_follows_role_and_action(self):
+        judge_open = prompts.system_prompt("judge", "open")
+        self.assertIn("【法官专业 Skill】", judge_open)
+        self.assertIn("### 庭审主持", judge_open)
+        self.assertNotIn("### 评议与判决", judge_open)
+        judge_review = prompts.system_prompt("judge", "review", verdict=True)
+        self.assertIn("### 评议与判决", judge_review)
+        self.assertIn("### 证据采信", judge_review)
+        self.assertIn("构成要件", judge_review)
+        judge_ask = prompts.system_prompt("judge", "ask")
+        self.assertIn("### 法庭调查与发问", judge_ask)
+        self.assertNotIn("### 庭审主持", judge_ask)
+
+        plaintiff = prompts.system_prompt("p_lawyer", "debate")
+        defendant = prompts.system_prompt("d_lawyer", "debate")
+        self.assertIn("【律师专业 Skill（原告代理人）】", plaintiff)
+        self.assertIn("原告方承担基础事实的举证责任", plaintiff)
+        self.assertNotIn("被告方先拆原告的请求权要件", plaintiff)
+        self.assertIn("【律师专业 Skill（被告代理人）】", defendant)
+        self.assertIn("被告方先拆原告的请求权要件", defendant)
+        self.assertNotIn("原告方承担基础事实的举证责任", defendant)
+        self.assertEqual(prompts.role_skill_prompt("witness", "source_review"), "")
+
+    def test_role_skills_declare_sections_and_versions(self):
+        expected = {"judge": "court-judge", "p_lawyer": "court-lawyer", "d_lawyer": "court-lawyer"}
+        for role, name in expected.items():
+            skill = prompts.role_skill(role)
+            self.assertEqual(skill["meta"]["name"], name)
+            self.assertTrue(skill["meta"]["version"])
+            self.assertTrue(skill["sha256"])
+            for section in skill["meta"]["required_sections"].split(","):
+                self.assertTrue(prompts._find_section(skill["sections"], section.strip()))
+        versions = prompts.skill_versions()
+        self.assertEqual(set(versions), {"court-procedure", "court-judge", "court-lawyer"})
+        self.assertEqual(len(versions["court-judge"]["sha256"]), 12)
+        self.assertEqual(versions["court-judge"]["version"], "2026-12-16")
+
     def test_second_round_does_not_repeat_the_inquiry_block(self):
         plan = prompts.schedule(2)
         self.assertEqual([step["action"] for step in plan].count("ask"), 1)

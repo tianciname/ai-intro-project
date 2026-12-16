@@ -98,24 +98,35 @@ def chat(provider, system, body, test=False):
                 {"role": "user", "content": json.dumps(body, ensure_ascii=False)}]
     payload = {"model": model.strip(), "messages": messages, "stream": False}
     if urlsplit(url).hostname == "api.deepseek.com":
-        payload.update(thinking={"type": "enabled"}, reasoning_effort="low", max_tokens=4096)
+        # 思考链与最终 JSON 共用输出预算，评议回合的逐项构成要件较长，留足 8192 避免截断。
+        payload.update(thinking={"type": "enabled"}, reasoning_effort="low", max_tokens=8192)
         if not test:
             payload["response_format"] = {"type": "json_object"}
     try:
-        _REASONING.text = ""
-        request = Request(url, data=json.dumps(payload, ensure_ascii=False).encode(), headers=headers)
-        with build_opener(NoRedirect(), ProxyHandler({})).open(request, timeout=provider.timeout) as resp:
-            decoded = json.loads(resp.read(1024 * 1024))
-        message = decoded["choices"][0]["message"]
-        text = message["content"]
-        if not isinstance(text, str) or not text.strip() or (secret and len(secret) > 5 and secret in text):
-            raise ValueError()
-        reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
-        if isinstance(reasoning, str) and reasoning.strip() and not (secret and len(secret) > 5 and secret in reasoning):
-            _REASONING.text = reasoning.strip()[:4000]
-        if test:
-            return {"ok": True, "model": model, "host": urlsplit(url).hostname}
-        return json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.I))
+        for attempt in range(2):
+            try:
+                _REASONING.text = ""
+                request = Request(url, data=json.dumps(payload, ensure_ascii=False).encode(), headers=headers)
+                with build_opener(NoRedirect(), ProxyHandler({})).open(request, timeout=provider.timeout) as resp:
+                    decoded = json.loads(resp.read(1024 * 1024))
+                message = decoded["choices"][0]["message"]
+                text = message["content"]
+                if not isinstance(text, str) or not text.strip() or (secret and len(secret) > 5 and secret in text):
+                    raise ValueError()
+                reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
+                if isinstance(reasoning, str) and reasoning.strip() and not (secret and len(secret) > 5 and secret in reasoning):
+                    _REASONING.text = reasoning.strip()[:4000]
+                if test:
+                    return {"ok": True, "model": model, "host": urlsplit(url).hostname}
+                parsed = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.I))
+                if not isinstance(parsed, dict):
+                    raise ValueError()
+                return parsed
+            except (IndexError, KeyError, ValueError, TypeError):
+                # 推理模型偶尔返回空正文或被截断的 JSON；同参数重试一次，HTTP/网络错误不在此重试。
+                if attempt == 1:
+                    raise
+                continue
     except HTTPError as e:
         tip = {401:"请核对 API Key", 403:"请核对模型权限", 404:"请核对基础地址和模型名",
                429:"配额不足或请求过快，请稍后重试", 400:"请核对模型名称、上下文长度及兼容格式"}.get(e.code, "请检查服务状态")

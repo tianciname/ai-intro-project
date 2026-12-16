@@ -225,7 +225,8 @@ class ModelIntegration(unittest.TestCase):
                                     for item in log))
                 self.assertIn("证据复核摘要", log[-1][2])
                 self.assertEqual(room.final["model_moves"], 16)
-                self.assertEqual(len(log), 18)
+                # 18 次正常请求 + 摘要请求遇到非 JSON 响应后同参数重试 1 次。
+                self.assertEqual(len(log), 19)
                 self.assertEqual(room.view()["summaries"]["investigation"]["source"], "rules")
                 self.assertTrue(room.view()["summaries"]["debate"]["summary"])
                 self.assertNotIn("temporary-dummy-key", repr(room))

@@ -78,6 +78,8 @@ PostgreSQL 保存账号、庭审和任务记录，MongoDB 保存已确认的材�
 - `corpus.py` 支持对获准使用的单篇文书做初步拆分和脱敏，输出需人工复核。`--evaluate` 检查公开案例的指定争点，结果不代表预测胜率。
 - 角色人设、发言步骤和引导语集中在 `data/roles.json`，`court/prompts.py` 负责拼装。改动提示词后用 `python -m court.prompts --baseline` 更新 `data/prompt_baseline.json`，再跑测试确认是有意改动。
 - 法官主持和律师辩论的流程手册在 `skills/court-procedure/SKILL.md`。手册只写判断标准和话术，必经环节与动作在 `roles.json` 与 `live.py` 里，两边的动作声明由 `python -m court.prompts` 互相校验。
+- 角色专属技能：`skills/court-judge/SKILL.md` 约束法官中立主持、争点归纳、证据采信和逐项说理裁判；`skills/court-lawyer/SKILL.md` 按原告代理人/被告代理人分别规定主张、举证质证、回应最强论点与最后陈述。`court/prompts.py` 按角色和当前动作只拼装相关小节，校验 `applies_to`、`allowed_actions` 与 `required_sections`，并把 Skill 版本与哈希写入庭审快照；编写参考与许可说明见 `skills/README.md`。
+- DeepSeek 思考模式为最终 JSON 预留 8192 输出上限；模型返回空正文或非 JSON 对象时同参数自动重试一次，仍失败才报错。程序性发言的 topic 也只能从案卷已列争点代码中选择，不能自造。
 
 ```powershell
 python -m unittest discover -s tests -v

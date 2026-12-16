@@ -12,6 +12,7 @@ from .accounts import current_user
 from .live import Move, Room, schedule
 from .hearing import simulate
 from .provider import Provider, ProviderError, TurnCancelled, generate
+from .prompts import skill_versions
 from .rag import retrieve_for_turn
 from .model import config
 from .schemas import Docket, Input
@@ -87,6 +88,7 @@ def snapshot(room, versions):
         "swap_order": room.swap_order, "web_search": room.web_search,
         "code_network": room.code_network, "case_id": room.case_id,
         "converged": room.converged, "stale_debate_turns": room.stale_debate_turns,
+        "skills": skill_versions(),
     }
 
 
