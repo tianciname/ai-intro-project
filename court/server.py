@@ -18,9 +18,9 @@ import psycopg
 from pymongo.errors import PyMongoError
 
 from . import model, ocr
-from .hearing import PHASES, ROLES, simulate
+from .hearing import PHASES, ROLES, counterfactual, simulate
 from .law import LAWS, catalog
-from .rag import get_case_retriever, get_law_retriever
+from .rag import get_case_retriever, get_law_retriever, verify_temporal_validity
 from .schemas import Docket, Input
 from .live import router
 from .accounts import router as account_router
@@ -137,19 +137,33 @@ class RagQuery(Input):
     query: str = Field(min_length=1, max_length=600)
     kind: Literal["loan", "general", "copyright"] = "general"
     top_k: int = Field(default=5, ge=1, le=12)
+    case_date: str = Field(default="", max_length=20)
+    adversarial: bool = True
     exclude_case_id: str = Field(default="", max_length=40)
 
 
 @app.post("/api/rag/search")
 def rag_search(query: RagQuery):
-    """只读检索：法条与类案要旨，不含任何案卷材料。"""
-    law_hits = get_law_retriever().search(query.query, kind=query.kind, top_k=query.top_k)
+    """只读检索：法条双路（支持 + 对抗反驳）、时间效力核验与类案要旨，不含案卷材料。"""
+    retriever = get_law_retriever()
+    law_hits = retriever.search(query.query, kind=query.kind, top_k=query.top_k)
+    counter_hits = (retriever.search_adversarial(query.query, law_hits, kind=query.kind, top_k=3)
+                    if query.adversarial else [])
     case_hits = get_case_retriever().search(query.query, kind=query.kind,
                                             exclude_case_id=query.exclude_case_id, top_k=3)
-    return {"mode": get_law_retriever().index.mode,
+    return {"mode": retriever.index.mode, "case_date": query.case_date,
             "laws": [{"code": hit.doc_id, "title": hit.meta["title"], "number": hit.meta["number"],
-                      "version": hit.meta.get("version", ""), "summary": hit.meta["summary"],
-                      "score": round(hit.score, 3)} for hit in law_hits],
+                      "version": hit.meta.get("version", ""),
+                      "authority_level": hit.meta.get("authority_level", ""),
+                      "summary": hit.meta["summary"], "score": round(hit.score, 3),
+                      **verify_temporal_validity(hit.meta, query.case_date)} for hit in law_hits],
+            "counter_laws": [{"code": hit.doc_id, "title": hit.meta["title"], "number": hit.meta["number"],
+                              "version": hit.meta.get("version", ""),
+                              "authority_level": hit.meta.get("authority_level", ""),
+                              "summary": hit.meta["summary"],
+                              "counter_reason": hit.meta.get("counter_reason", ""),
+                              "score": round(hit.score, 3),
+                              **verify_temporal_validity(hit.meta, query.case_date)} for hit in counter_hits],
             "cases": [{"id": hit.doc_id, "title": hit.meta["title"], "rule": hit.meta["rule"],
                        "score": round(hit.score, 3)} for hit in case_hits]}
 
@@ -167,6 +181,22 @@ def validate_draft(draft: Draft):
 @app.post("/api/hearing")
 def hearing(case: Docket):
     return simulate(case)
+
+
+class CounterfactualReq(Input):
+    docket: Docket
+    target_id: str = Field(pattern=r"^E[0-9]{2,4}$")
+    action: Literal["remove", "set_status", "flip_direction"]
+    new_status: Literal["", "pending", "checked", "disputed"] = ""
+
+
+@app.post("/api/counterfactual")
+def run_counterfactual(req: CounterfactualReq):
+    """单变量反事实推演：不修改已保存案卷，只返回争点状态与证据力变化。"""
+    try:
+        return counterfactual(req.docket, req.target_id, req.action, req.new_status)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 @app.post("/api/replay/{key}")

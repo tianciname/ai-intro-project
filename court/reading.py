@@ -67,6 +67,8 @@ class Issue:
     flags: list[str]
     arguments: dict[str, str]
     acknowledgment: str = ""
+    ack_status: str = ""
+    ack_quote: str = ""
 
     @property
     def spec(self):
@@ -153,11 +155,20 @@ def issues_for(case: Docket):
             if argument and re.search(spec.cues, argument):
                 args[side] = excerpt(argument, spec.cues, 150)
         acknowledgment = ""
+        ack_status = ""
+        ack_quote = ""
         if key in ("agreement", "delivery"):
             positive = (r"我(?:确实|的确)?(?:向.{1,8})?借了|我(?:确认|承认|确实|认可).{0,9}(?:借了|是借款|借款事实)|我收到过?[^。；，\n]{0,24}借款"
                         if key == "agreement" else r"我(?:的确|确实|已经|已|确认|承认)?(?:收到|收到了|收过|收了)")
             if re.search(positive, case.defendant) and not re.search(DENY[key], case.defendant):
-                acknowledgment = excerpt(case.defendant, positive, 120)
-                quotes["d"] = acknowledgment
-                laws.append("P92")
-        yield Issue(key, quotes, pro, con, laws, flags, args, acknowledgment)
+                detected = excerpt(case.defendant, positive, 120)
+                ack_quote = detected
+                override = case.ack_overrides.get(key, "")
+                if override == "rejected":
+                    ack_status = "rejected"
+                else:
+                    acknowledgment = detected
+                    ack_status = "confirmed" if override == "confirmed" else "pending"
+                    quotes["d"] = detected
+                    laws.append("P92")
+        yield Issue(key, quotes, pro, con, laws, flags, args, acknowledgment, ack_status, ack_quote)

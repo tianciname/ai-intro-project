@@ -14,16 +14,23 @@ from .hearing import simulate, ROLES
 from .law import TOPICS
 from .provider import Provider, ProviderError, chat, generate, summarize_stages, OUTCOME_CN
 from .moderation import close_repeated_focus, completed_debates, decide
-from .rag import EvidenceRetriever, retrieve_for_turn
+from .rag import EvidenceRetriever, retrieve_for_turn, tokenize
 from .schemas import Docket, Input, Evidence
 
 router = APIRouter(prefix="/api")
 
+HumanSeat = Literal["p_lawyer", "d_lawyer", "p", "d"]
+
 
 class Start(Input):
     docket: Docket
-    seat: Literal["p_lawyer", "d_lawyer", "p", "d", "court"]
+    seat: Literal["p_lawyer", "d_lawyer", "p", "d", "court"] = "p_lawyer"
+    seats: list[HumanSeat] = Field(default_factory=list, max_length=4)
     rounds: int = Field(default=2, ge=1, le=4)
+    rag: bool = True
+    early_stop: bool = True
+    swap_order: bool = False
+    case_id: str = Field(default="", max_length=40)
 
 
 class Move(Input):
@@ -36,9 +43,9 @@ class Move(Input):
     provider: Provider | None = None
 
 
-def schedule(rounds, source_roles=()):
+def schedule(rounds, source_roles=(), swap_order=False):
     """回合编排已外置到 data/roles.json，这里只保留调用入口。"""
-    return prompts.schedule(rounds, source_roles)
+    return prompts.schedule(rounds, source_roles, swap_order=swap_order)
 
 
 def split_points(text, limit=5):
@@ -171,6 +178,55 @@ def local_turn(case, step, history, report):
                 laws=[] if action in {"answer", "final"} else focus["laws"], reply=reply)
 
 
+def _trace_summary(bundle):
+    """只保留可追溯的编号与评分，避免把整段条文和片段塞进每条事件。"""
+    if not bundle:
+        return None
+    laws = [{"code": x["code"], "title": f"{x['title']} 第{x['number']}条", "score": x.get("score", 0),
+             "temporal_status": x.get("temporal_status", "unverified")} for x in bundle.get("laws", [])]
+    counter_laws = [{"code": x["code"], "title": f"{x['title']} 第{x['number']}条",
+                     "reason": x.get("counter_reason", ""),
+                     "temporal_status": x.get("temporal_status", "unverified")}
+                    for x in bundle.get("counter_laws", [])]
+    chunks = [{"chunk_id": x["chunk_id"], "name": x["name"], "score": x.get("score", 0)}
+              for x in bundle.get("evidence_chunks", [])]
+    cases = [{"id": x["id"], "title": x["title"], "score": x.get("score", 0)} for x in bundle.get("cases", [])]
+    if not (laws or counter_laws or chunks or cases):
+        return None
+    return {"mode": bundle.get("mode", "bm25"), "case_date": bundle.get("case_date", ""),
+            "cache_hit": bool(bundle.get("cache_hit")),
+            "laws": laws, "counter_laws": counter_laws,
+            "temporal_warnings": list(bundle.get("temporal_warnings", [])),
+            "chunks": chunks, "cases": cases}
+
+
+def _debate_novelty(message, role, history):
+    """评估辩论回合是否引入实质新信息（新证据、新法条、新争点或低重复度论述）。"""
+    prior = [e for e in history if e["role"].endswith("lawyer")]
+    if not prior:
+        return {"is_novel": True, "new_refs": list(message.get("refs", [])),
+                "new_laws": list(message.get("laws", [])), "new_topic": bool(message.get("topic")),
+                "similarity": 0.0}
+    seen_refs = {r for e in prior for r in e.get("refs", [])}
+    seen_laws = {law for e in prior for law in e.get("laws", [])}
+    seen_topics_self = {e.get("topic") for e in prior if e["role"] == role and e.get("topic")}
+    new_refs = [r for r in message.get("refs", []) if r not in seen_refs]
+    new_laws = [law for law in message.get("laws", []) if law not in seen_laws]
+    new_topic = bool(message.get("topic") and message["topic"] not in seen_topics_self)
+    cur_toks = set(tokenize(message.get("content", "")))
+    max_sim = 0.0
+    if cur_toks:
+        for prev in prior[-4:]:
+            prev_toks = set(tokenize(prev.get("content", "")))
+            if prev_toks:
+                sim = len(cur_toks & prev_toks) / len(cur_toks | prev_toks)
+                if sim > max_sim:
+                    max_sim = sim
+    is_novel = bool(new_refs or new_laws or new_topic or max_sim < 0.55)
+    return {"is_novel": is_novel, "new_refs": new_refs, "new_laws": new_laws,
+            "new_topic": new_topic, "similarity": round(max_sim, 3)}
+
+
 @dataclass
 class Room:
     case: Docket
@@ -187,9 +243,22 @@ class Room:
     debate_decisions: list = field(default_factory=list)
     summaries: dict = field(default_factory=dict)
     retriever: object = field(default=None, repr=False)
+    rag_enabled: bool = True
+    early_stop: bool = False
+    swap_order: bool = False
+    case_id: str = ""
+    human_seats: list = field(default_factory=list)
+    stale_debate_turns: int = 0
+    converged: bool = False
 
     def __post_init__(self):
         self.case = self.case.model_copy(update={"use_model":False})
+        self.human_seats = [role for role in dict.fromkeys(self.human_seats)
+                            if role in ("p_lawyer", "d_lawyer", "p", "d")]
+        if not self.human_seats and self.seat != "court":
+            self.human_seats = [self.seat]
+        if self.human_seats and self.seat not in self.human_seats:
+            self.seat = self.human_seats[0]
         if self.retriever is None:
             self.retriever = EvidenceRetriever()
         self.retriever.add_evidence(self.case.evidence)
@@ -225,8 +294,11 @@ class Room:
 
     def view(self):
         step = self.plan[self.index] if self.index < len(self.plan) else None
+        waiting = bool(step and step["role"] in self.human_seats)
         return dict(id=self.id, revision=self.index, total=len(self.plan), next=step, seat=self.seat,
-                    waiting=bool(step and step["role"] == self.seat), docket=self.case,
+                    seats=list(self.human_seats), active_seat=step["role"] if waiting else None,
+                    rag=self.rag_enabled, early_stop=self.early_stop, converged=self.converged,
+                    waiting=waiting, docket=self.case,
                     events=list(self.events), result=self.final, adaptive=self.adaptive,
                     max_rounds=self.max_rounds, summaries=self.summaries or None,
                     debated=len(completed_debates(self.events)))
@@ -258,6 +330,8 @@ class Room:
         decision = close_repeated_focus(self.debate_decisions, decision)
         self.debate_decisions.append(decision)
         origin = "model" if decision["source"] == "agent" else "local"
+        if decision["action"] == "review" and "没有新增" in decision["reason"]:
+            self.converged = True
         self.log("judge", "法官主持", origin, content=decision["reason"], topic=decision["focus"],
                  refs=[], laws=[], reply=None, procedural=True, direction=decision["action"])
         if decision["action"] == "review":
@@ -298,7 +372,8 @@ class Room:
     def human(self, step, move):
         if not move.speech:
             raise HTTPException(409, "轮到真人发言，请填写发言内容。")
-        side = self.seat[0]
+        actor = step["role"]
+        side = actor[0]
         if move.reply and move.reply > len(self.events):
             raise HTTPException(422, "回应序号不在本轮记录中。")
         data = self.case.model_dump()
@@ -340,7 +415,7 @@ class Room:
         self.case = candidate
         if added:
             self.retriever.add_evidence([item for item in candidate.evidence if item.id in added])
-            self.clerk(f"{ROLES[self.seat]}补交了 {len(added)} 份材料，登记为 "+"、".join(added)+"。", step["phase"],added)
+            self.clerk(f"{ROLES[actor]}补交了 {len(added)} 份材料，登记为 "+"、".join(added)+"。", step["phase"],added)
         return dict(content=move.speech, reply=reply, topic=topic or None, refs=refs, laws=[])
 
     def advance(self, move, moderator=None, auto_play=False, require_model=False):
@@ -353,23 +428,24 @@ class Room:
             self.ensure_summaries(move.provider)
         if auto_play and (move.speech or move.topic or move.reply or move.refs or move.evidence):
             raise HTTPException(422, "自动模拟与手工发言不能同时提交。")
-        if role == self.seat and not auto_play:
+        if role in self.human_seats and not auto_play:
             message, origin = self.human(step, move), "human"
         else:
             if move.speech or move.evidence:
                 raise HTTPException(409, "现在不是你的发言轮次。")
             report = simulate(self.case)
             if move.provider and (require_model or step["action"] != "source_review"):
-                bundle = retrieve_for_turn(self.case, step, self.events, report,
-                                           evidence_retriever=self.retriever)
+                bundle = None
+                if self.rag_enabled:
+                    bundle = retrieve_for_turn(self.case, step, self.events, report,
+                                               evidence_retriever=self.retriever,
+                                               exclude_case_id=self.case_id)
                 message = generate(move.provider, step, self.case, self.events, report,
                                    require_verdict=require_model and step["action"] == "review",
                                    rag_bundle=bundle, summaries=self.summaries)
-                # 只留可追溯的编号，避免把整段条文和片段塞进每条事件。
-                message["rag"] = {"mode": bundle["mode"],
-                                  "laws": [item["code"] for item in bundle["laws"]],
-                                  "chunks": [item["chunk_id"] for item in bundle["evidence_chunks"]],
-                                  "cases": [item["title"] for item in bundle["cases"]]}
+                trace = _trace_summary(bundle)
+                if trace:
+                    message["rag"] = trace
                 origin = "model"
                 if not message["reply"] and step["action"]!="open":
                     message["reply"] = len(self.events)
@@ -377,10 +453,28 @@ class Room:
                 if require_model:
                     raise ProviderError("本轮需要模型发言，请检查服务配置后重试。")
                 message, origin = local_turn(self.case,step,self.events,report), "local"
-        if auto_play and role == self.seat:
+        if auto_play and role in self.human_seats:
             message["automated_seat"] = True
+        novelty = None
+        if step["action"] == "debate":
+            # 记录本席辩论是否引入新证据、新法条或新论点，供早停与界面提示。
+            novelty = _debate_novelty(message, role, self.events)
+            message["novelty"] = novelty
         self.log(role,step["phase"],origin,**message)
         self.index += 1
+        # 固定轮数模式下的博弈收敛早停：第 2 轮起连续 2 次辩论无新信息时，跳过剩余辩论直达后续程序。
+        # 自适应模式由下方 moderate() 在轮次边界依法官规则收束，避免重复触发。
+        if (self.early_stop and not self.adaptive and novelty is not None
+                and step["phase"] != "第 1 轮辩论"):
+            self.stale_debate_turns = 0 if novelty["is_novel"] else self.stale_debate_turns + 1
+            remaining = [i for i in range(self.index, len(self.plan)) if self.plan[i]["action"] == "debate"]
+            closing = next((i for i in range(self.index, len(self.plan))
+                            if self.plan[i]["action"] in {"supplement", "final", "review"}), len(self.plan))
+            if self.stale_debate_turns >= 2 and remaining and closing < len(self.plan):
+                self.index = closing
+                self.converged = True
+                self.clerk("连续 2 次辩论发言未引入新证据、新法条或新实质论点，双方观点已趋于收敛，提前结束辩论，进入最后陈述与归纳评议。",
+                           self.plan[self.index]["phase"])
         self.moderate(moderator or move.provider, require_model=require_model)
         if self.index == len(self.plan):
             r = simulate(self.case)
@@ -405,7 +499,8 @@ class Room:
                                   and e["role"][0]!=f["owner"]), None)
                 f["check"] = challenge["content"] if challenge else "本轮未单独质证。建议复核　"+TOPICS[f["key"]].check
             r.update(events=list(self.events), model_moves=sum(e["model"] for e in self.events),
-                     closing=self.events[-2]["content"], seat=self.seat, live=True,
+                     closing=self.events[-2]["content"], seat=self.seat, seats=list(self.human_seats),
+                     live=True, converged=self.converged, rag=self.rag_enabled,
                      verdict_statement=self.events[-2]["content"])
             if review["origin"] == "model":
                 r["opinion"] = review["content"]
@@ -428,7 +523,11 @@ def test_provider(provider: Provider):
 
 
 def start(data: Start):
-    room = Room(data.docket, data.seat, schedule(data.rounds))
+    human_seats = list(dict.fromkeys(data.seats)) if data.seats else ([] if data.seat == "court" else [data.seat])
+    primary_seat = human_seats[0] if human_seats else data.seat
+    room = Room(data.docket, primary_seat, schedule(data.rounds, swap_order=data.swap_order),
+                rag_enabled=data.rag, early_stop=data.early_stop, swap_order=data.swap_order,
+                case_id=data.case_id, human_seats=human_seats)
     with guard:
         for key in list(rooms):
             if monotonic()-rooms[key].touched > 7200:

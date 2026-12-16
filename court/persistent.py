@@ -23,6 +23,9 @@ class StartRun(Input):
     rounds: int | None = Field(default=None, ge=1, le=4)
     use_model: bool = True
     consent: bool = False
+    seats: list[Literal["p_lawyer", "d_lawyer", "p", "d"]] = Field(default_factory=list, max_length=4)
+    early_stop: bool = True
+    swap_order: bool = False
 
 
 class RunMove(Input):
@@ -50,21 +53,33 @@ def model_id(use_model):
 def snapshot(room, versions):
     return {
         "docket": room.case.model_dump(mode="json"), "seat": room.seat,
-        "plan": room.plan, "events": room.events, "revision": room.index,
-        "result": room.final, "material_versions": versions,
+        "seats": list(room.human_seats), "plan": room.plan, "events": room.events,
+        "revision": room.index, "result": room.final, "material_versions": versions,
         "adaptive": room.adaptive, "max_rounds": room.max_rounds,
         "debate_decisions": room.debate_decisions,
+        "summaries": room.summaries,
+        "rag_enabled": room.rag_enabled, "early_stop": room.early_stop,
+        "swap_order": room.swap_order, "case_id": room.case_id,
+        "converged": room.converged, "stale_debate_turns": room.stale_debate_turns,
     }
 
 
 def restore(run_id, data):
-    room = Room(Docket.model_validate(data["docket"]), data["seat"], data["plan"], id=run_id)
+    room = Room(Docket.model_validate(data["docket"]), data["seat"], data["plan"], id=run_id,
+                rag_enabled=data.get("rag_enabled", True),
+                early_stop=data.get("early_stop", False),
+                swap_order=data.get("swap_order", False),
+                case_id=data.get("case_id", ""),
+                human_seats=data.get("seats") or [])
     room.events = data["events"]
     room.index = data["revision"]
     room.final = data["result"]
     room.adaptive = data.get("adaptive", data.get("adaptive_limit") is not None)
     room.max_rounds = data.get("max_rounds", data.get("adaptive_limit"))
     room.debate_decisions = data.get("debate_decisions", [])
+    room.summaries = data.get("summaries") or {}
+    room.converged = data.get("converged", False)
+    room.stale_debate_turns = data.get("stale_debate_turns", 0)
     return room
 
 
@@ -106,8 +121,12 @@ def start_run(case_id: str, data: StartRun, user=Depends(current_user)):
         roles = [role for role in ("witness", "expert") if role in categories]
         adaptive = data.rounds is None
         limit = None if adaptive else data.rounds
-        room = Room(docket, case["seat"], schedule(1 if adaptive else limit, roles),
-                    adaptive=adaptive, max_rounds=limit)
+        human_seats = list(dict.fromkeys(data.seats)) if data.seats else (
+            [case["seat"]] if case["seat"] != "court" else [])
+        primary_seat = human_seats[0] if human_seats else case["seat"]
+        room = Room(docket, primary_seat, schedule(1 if adaptive else limit, roles, swap_order=data.swap_order),
+                    adaptive=adaptive, max_rounds=limit, early_stop=data.early_stop,
+                    swap_order=data.swap_order, case_id=case_id, human_seats=human_seats)
         materials = db.execute("""
             SELECT id,version,evidence_code FROM court_materials
             WHERE case_id=%s AND version>0
@@ -150,7 +169,7 @@ def publish_saved_verdict(case_id: str, run_id: str, user=Depends(current_user))
     try:
         report = simulate(room.case)
         bundle = retrieve_for_turn(room.case, step, room.events, report,
-                                   evidence_retriever=room.retriever)
+                                   evidence_retriever=room.retriever, exclude_case_id=room.case_id)
         speech = generate(Provider(server=True), step, room.case, room.events, report,
                           require_verdict=True, rag_bundle=bundle)
     except ProviderError as exc:
@@ -194,7 +213,7 @@ def advance_run(case_id: str, run_id: str, data: RunMove, user=Depends(current_u
             raise HTTPException(409, "这场记录使用旧流程。请从案卷新开一场模型庭审。")
         if model_id(True) != run["model_id"]:
             raise HTTPException(409, "本次庭审使用的模型已变更，请恢复原配置或新建庭审。")
-        if step["role"] != room.seat or data.auto_play:
+        if step["role"] not in room.human_seats or data.auto_play:
             provider = Provider(server=True)
         if room.adaptive:
             moderator = Provider(server=True)
@@ -240,8 +259,9 @@ def fork_run(case_id: str, run_id: str, data: ForkRun, user=Depends(current_user
             known = {item["id"] for item in docket["evidence"]}
             if data.mode == "add_evidence":
                 entry = next((item for item in case["docket"]["evidence"] if item["id"] == data.value), None)
-                if entry is None or entry["side"] != room.seat:
-                    raise HTTPException(422, "请选择已确认且由己方提交的材料。")
+                sides = {role[0] for role in room.human_seats} or {room.seat[0]}
+                if entry is None or entry["side"] not in sides:
+                    raise HTTPException(422, "请选择已确认且由己方席位提交的材料。")
                 if data.value in known:
                     raise HTTPException(422, "该材料已在这个节点的案卷中。")
                 docket["evidence"].append(entry)

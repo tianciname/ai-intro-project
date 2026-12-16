@@ -128,23 +128,26 @@ def _expand(keys, plan, source_roles=()):
         plan.append(_turn(name, side=side or None))
 
 
-def round_plan(number):
-    """排一轮辩论。法官决定继续时，按同样的顺序再排一轮。"""
+def round_plan(number, swap_order=False):
+    """排一轮辩论。法官决定继续时，按同样的顺序再排一轮。
+    swap_order 为 True 时交换先后手（从第二方开始），用于排查顺序偏差。"""
     debate = _procedure(document()["sequence"]["round"])
-    order = debate["order"][(number - 1) % len(debate["order"])]
+    orders = debate["order"]
+    shift = 1 if swap_order and len(orders) > 1 else 0
+    order = orders[(number - 1 + shift) % len(orders)]
     phase = debate["phase_template"].format(round=number)
     return [dict(role=role, phase=phase, action=debate["action"],
                  instruction=debate["instruction"].format(round=number)) for role in order]
 
 
-def schedule(rounds, source_roles=()):
+def schedule(rounds, source_roles=(), swap_order=False):
     """按配置排出回合：开庭、法庭调查、若干轮辩论、最后陈述、评议。"""
     sequence = document()["sequence"]
     plan = []
     _expand(sequence["opening"], plan, source_roles)
     _expand(sequence.get("investigation", []), plan, source_roles)
     for number in range(1, rounds + 1):
-        plan.extend(round_plan(number))
+        plan.extend(round_plan(number, swap_order=swap_order))
     _expand(sequence["closing"], plan, source_roles)
     return plan
 

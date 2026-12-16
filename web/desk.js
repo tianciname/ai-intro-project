@@ -177,8 +177,10 @@ function preview(key){
 function seeReference(v,current=false){
   const c=current?draft:snapshot||draft;
   const e=proofById(c,v);
-  openBox(e?v+" · "+e.name:v==="P"?"原告陈述":"被告陈述",`<div class="source">${e?`<small>${sides[e.side]}提交 · ${statuses[e.status]} · ${e.direction==="against"?"反驳":"支持"}${e.topics.map(k=>C.topics[k].title).join("、")}</small>${album(metaFor(e))}`:""}
-  <p>${h(e?e.text:v==="P"?c.plaintiff:c.defendant)}</p>${e?.source?"出处　"+h(e.source):""}</div>`,e&&!active()&&(!current||(!stale()&&snapshot))?btn("without","假设去掉这份材料","eye","btn",e.id):"");
+  const canCf=e&&!active()&&(!current||(!stale()&&snapshot));
+  const cfButtons=canCf?`<div class="cfBar">${btn("cf","假设去掉","eye","btn",e.id+"|remove|")}${e.status!=="checked"?btn("cf","设为已核对","check","btn",e.id+"|set_status|checked"):""}${e.status!=="disputed"?btn("cf","设为真实性存疑","help","btn",e.id+"|set_status|disputed"):""}${btn("cf","反转证明方向","refresh","btn",e.id+"|flip_direction|")}</div>`:"";
+  openBox(e?v+" · "+e.name:v==="P"?"原告陈述":"被告陈述",`<div class="source">${e?`<small>${sides[e.side]}提交 · ${statuses[e.status]} · ${e.direction==="against"?"反驳":"支持"}${e.topics.map(k=>C.topics[k].title).join("、")}${e.source_group?" · 同源组 "+h(e.source_group):""}</small>${album(metaFor(e))}`:""}
+  <p>${h(e?e.text:v==="P"?c.plaintiff:c.defendant)}</p>${e?.source?"出处　"+h(e.source):""}</div>`,cfButtons);
 }
 function sourceInfo(){
   if(!caseMeta)return;
@@ -197,7 +199,7 @@ async function showTruth(){
 function courtReview(){
   const r=result;
   return `${caseMeta&&!replayCase?btn("showTruth","揭示原判并对照","books","btn"):""}
-    ${r.live?`<h3>本次庭审 · 法官归纳</h3><p>${h(r.closing)}</p><small>${seatNames[r.seat]} · ${r.model_moves} 次模型发言 · ${r.events.filter(e=>e.origin==="human").length} 次本人发言</small>`:""}
+    ${r.live?`<h3>本次庭审 · 法官归纳</h3>${r.converged?`<div class="convergeBadge">已触发博弈早停收敛：连续 2 次辩论未引入新论据，提前进入评议以节省开销。</div>`:""}<p>${h(r.closing)}</p><small>${(r.seats||[]).length>1?"热座（"+r.seats.map(s=>seatNames[s]||s).join("、")+"）":seatNames[r.seat]} · ${r.model_moves} 次模型发言 · ${r.events.filter(e=>e.origin==="human").length} 次本人发言</small>`:""}
     <div class="advice"><b>${h(r.headline)}</b></div>`;
 }
 function renderCases(){

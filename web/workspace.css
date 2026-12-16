@@ -457,3 +457,39 @@ audio { width: 100%; margin-top: .22rem; }
 .locator-item { display: flex; justify-content: space-between; align-items: center; gap: .6rem;
   padding: .5rem .7rem; border-radius: .55rem; background: #f5f7fd; }
 .media-meta { display: grid; gap: .35rem; margin-top: .6rem; font-size: .82rem; }
+
+/* 证据力评分、自认复核、反事实推演与收敛提示 */
+.score-panel { margin: .55rem 0 .3rem; padding: .55rem .7rem; border: 1px solid #d8def6; border-radius: .6rem; background: #f8f9ff; }
+.score-panel .row { gap: .5rem; flex-wrap: wrap; }
+.score-panel strong { font-size: .88rem; color: var(--accent-deep); }
+.score-dims { display: flex; flex-wrap: wrap; gap: .35rem; margin: .4rem 0 .25rem; }
+.score-dims span { font-size: .78rem; padding: .14rem .5rem; border-radius: 999px; background: #edf1ff; color: #4350a8; }
+.score-panel p { margin: .2rem 0 0; font-size: .8rem; }
+.dedup-note { color: #765217; }
+.ack-box { margin: .5rem 0 .3rem; padding: .5rem .7rem; border-radius: .6rem; background: #f6ecdb; border-left: 3px solid #b8863c; }
+.ack-box.confirmed { background: #e4f3ea; border-left-color: #3f7d5c; }
+.ack-box.rejected { background: #f1f3f9; border-left-color: #9aa4bd; }
+.ack-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .4rem; align-items: center; }
+.ack-head strong { font-size: .86rem; }
+.ack-box p { margin: .3rem 0 0; font-size: .84rem; }
+.ack-quote { color: var(--ink); }
+.ack-review { margin-top: 1rem; }
+.ack-review > h2 { margin-bottom: .3rem; }
+.ack-item { padding: .6rem 0; border-top: 1px solid var(--line); }
+.ack-item:first-of-type { border-top: 0; }
+.ack-item .actions { margin-top: .4rem; }
+.counterfactual { margin-top: .85rem; padding: .6rem .75rem; border: 1px solid #d8def6; border-radius: .65rem; background: #f8f9ff; }
+.counterfactual > summary { font-weight: 700; }
+.counterfactual form { display: grid; gap: .45rem; margin-top: .5rem; }
+.cf-result { display: grid; gap: .35rem; margin-top: .55rem; font-size: .84rem; }
+.cf-delta { display: flex; flex-wrap: wrap; gap: .55rem; align-items: center; padding: .4rem .55rem; border-radius: .5rem; background: white; border: 1px solid #e2e7f6; }
+.cf-delta .pos { color: #1d644b; font-weight: 650; }
+.cf-delta .neg { color: #823d39; font-weight: 650; }
+.voi-list { margin-top: .8rem; padding: .5rem .75rem; border: 1px solid #d8def6; border-radius: .65rem; background: #f8f9ff; }
+.voi-list > summary { font-weight: 700; }
+.voi-list ol { margin: .55rem 0 0 1.15rem; padding: 0; display: grid; gap: .5rem; font-size: .86rem; }
+.voi-list li .row { gap: .45rem; }
+.voi-list p { margin: .15rem 0 0; }
+.basis-note { margin: .3rem 0; }
+.basis-note strong { display: block; font-size: .82rem; color: #765217; }
+.stale-tag { display: inline-block; margin-top: .3rem; font-size: .78rem; color: #765217; background: #f8efdf; border-radius: 999px; padding: .14rem .55rem; }

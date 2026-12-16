@@ -86,13 +86,29 @@ function renderEvents(){
       <div><div class="eTop"><strong>${C.roles[e.role]}</strong>${e.topic?`<small>${C.topics[e.topic].title}</small>`:""}${e.reply?btn("jump","回应 #"+e.reply,"","reply",e.reply):""}${originLabel(e)}
       <small class="seq">#${String(e.seq).padStart(2,"0")}</small></div>
       ${e.context?`<small>背景 · ${h(e.context)}</small>`:""}<p>${h(e.content)}</p>
-      ${e.refs.length||e.laws.length?`<div class="chips">${refChips(e.refs)}${lawChips(e.laws)}</div>`:""}</div></article>`;
+      ${e.refs.length||e.laws.length?`<div class="chips">${refChips(e.refs)}${lawChips(e.laws)}</div>`:""}${e.novelty&&!e.novelty.is_novel?`<small class="staleTag">未引入新证据或法条（与近期辩论相似度 ${Math.round((e.novelty.similarity||0)*100)}%）</small>`:""}</div></article>`;
   }).join("");
   if(running || active())log.scrollTop=log.scrollHeight;
+}
+function scorePanelHTML(es){
+  if(!es)return "";
+  const d=es.dimensions||{};
+  return `<div class="scorePanel"><div class="row"><strong>证据力参考 · ${es.score} 分（${h(es.level)}）</strong><small>独立来源 正向 ${es.independent_pro} 组 / 反向 ${es.independent_con} 组</small></div>
+    <div class="scoreDims"><span>真实性 ${d.authenticity??0}</span><span>独立印证 ${d.corroboration??0}</span><span>争点关联 ${d.relevance??0}</span><span>冲突扣减 -${d.conflict_penalty??0}</span></div>
+    ${es.dedup_note?`<small class="dedupNote">${h(es.dedup_note)}</small>`:""}
+    <small>${h(es.disclaimer||"")}</small></div>`;
+}
+function ackBoxHTML(f){
+  if(!f.ack_status)return "";
+  const labels={pending:"疑似自认 · 待人工核验",confirmed:"已人工确认构成自认",rejected:"已人工驳回自认提示"};
+  const actions=active()?"":`<div class="ackActions">${f.ack_status!=="confirmed"?btn("ack","确认构成自认","check","btn",f.key+"|confirmed"):""}${f.ack_status!=="rejected"?btn("ack","驳回自认提示","cross","btn",f.key+"|rejected"):""}${f.ack_status!=="pending"?btn("ack","恢复待核","refresh","link",f.key+"|clear"):""}</div>`;
+  return `<div class="ackBox ${h(f.ack_status)}"><div class="ackHead"><strong>${labels[f.ack_status]||"疑似自认提示"}</strong><small>《民事诉讼法解释》第 92 条</small></div><p class="quote"><b>被告原话</b> ${h(f.acknowledgment||"")}</p>${actions}</div>`;
 }
 function findingCard(f){
   return `<article class="finding"><div class="row"><h3>${h(f.question)}</h3><span class="state ${f.state}">${f.status}</span></div>
     <p class="sub">本轮重点举证方 · ${sides[f.owner]}${f.owner==="d"?"（独立抗辩）":""}</p>
+    ${scorePanelHTML(f.evidence_score)}
+    ${ackBoxHTML(f)}
     ${Object.entries(f.quotes).map(([s,q])=>`<p class="quote"><b>${sides[s]}</b> ${h(q)}</p>`).join("")}
     ${Object.entries(f.arguments||{}).map(([s,q])=>`<p class="quote"><b>${sides[s]}律师</b> ${h(q)}</p>`).join("")}
     <div class="chips">支持 ${refChips(f.positive)||"—"} <span>反向</span> ${refChips(f.negative)||"—"}</div>
@@ -136,7 +152,8 @@ function opinionHTML(){
   return `<section class="opinion">${comp}${courtReview()}${diff.length?`<div class="advice"><b>与上轮对比</b>${diff.map(s=>`<p>${h(s)}</p>`).join("")}</div>`:""}
   <h3>证据规则复核</h3><p>${h(result.opinion)}</p><small>${h(result.limitation)}</small>
   <h3>${perspectives[perspective]} · ${title}</h3>${items.map(([k,s])=>`<p><b>${k}</b>　${h(s)}</p>`).join("")}
-  <h3>判断依据</h3>${result.findings.map(f=>`<div class="basis"><b>${f.title} · ${f.status}</b><p>${h(f.reason)}</p><div class="chips">${refChips([...f.positive,...f.negative])}${lawChips(f.laws)}</div>${f.moves.length?btn("topic","追溯发言 · "+f.moves.map(n=>"#"+n).join(" / "),"msg","link",f.key):""}</div>`).join("")}</section>`;
+  ${(result.prioritized_questions||[]).length?`<h3>高价值追问清单（VOI 优先排序）</h3><ol class="voiList">${result.prioritized_questions.map(q=>`<li><strong>${h(q.title)}</strong> <span class="state ${q.state}">${{conflict:"存在争议",missing:"缺少材料",pending:"待核原件",covered:"有材料支持",idle:"未见明确主张"}[q.state]||q.state}</span> · 优先度 ${q.priority}<p>${h(q.question)}</p><small>建议补核：${h(q.action)}</small></li>`).join("")}</ol>`:""}
+  <h3>判断依据</h3>${result.findings.map(f=>`<div class="basis"><b>${f.title} · ${f.status}${f.evidence_score?` · 证据力 ${f.evidence_score.score} 分（${h(f.evidence_score.level)}）`:""}</b><p>${h(f.reason)}</p><div class="chips">${refChips([...f.positive,...f.negative])}${lawChips(f.laws)}</div>${f.moves.length?btn("topic","追溯发言 · "+f.moves.map(n=>"#"+n).join(" / "),"msg","link",f.key):""}</div>`).join("")}</section>`;
 }
 
 function lawBody(k){

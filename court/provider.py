@@ -190,7 +190,7 @@ def context_for(case, step, history, report, rag_bundle=None, summaries=None):
     keys = set(k for f in report["findings"] for k in f["laws"])
     chunks_by_evidence = {}
     if rag_bundle:
-        for item in rag_bundle.get("laws", []):
+        for item in rag_bundle.get("laws", []) + rag_bundle.get("counter_laws", []):
             if item["code"] in LAWS:
                 keys.add(item["code"])
         for chunk in rag_bundle.get("evidence_chunks", []):
@@ -222,6 +222,13 @@ def context_for(case, step, history, report, rag_bundle=None, summaries=None):
             key: {"小结": summaries[key]["summary"], "要点": summaries[key].get("points", [])}
             for key in ("investigation", "debate") if summaries.get(key)
         }
+    if rag_bundle and rag_bundle.get("counter_laws"):
+        data["对抗反驳参考"] = [
+            {"代码": c["code"], "说明": c.get("counter_reason", "潜在反驳或限制条款"), "要旨": c["summary"]}
+            for c in rag_bundle["counter_laws"]
+        ]
+    if rag_bundle and rag_bundle.get("temporal_warnings"):
+        data["时间效力提示"] = rag_bundle["temporal_warnings"]
     if rag_bundle and rag_bundle.get("cases"):
         data["参考类案"] = [{"标题": c["title"], "裁判要旨": c["rule"]} for c in rag_bundle["cases"]]
     if side in ("p", "d"):
