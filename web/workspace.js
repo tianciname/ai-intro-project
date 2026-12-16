@@ -415,7 +415,7 @@ async function openCase(id) {
     try {
       const run = await post(caseUrl() + "/runs", {
         consent: data.has("consent"), ...(rounds === "auto" ? {} : {rounds: Number(rounds)}),
-        ...hotseat, web_search: data.has("web"),
+        ...hotseat, web_search: data.has("web"), code_network: data.has("code_network"),
       });
       if (state.case?.id !== id) return;
       renderRun(run);
@@ -429,6 +429,7 @@ async function openCase(id) {
     state.case.seat === "court" ? null :
       checkRow("hotseat", "本机热座演示", "原告律师与被告律师均由本机 AI 扮演，适合教学演示。"),
     checkRow("web", "庭审中联网检索公开法律资料", "未配置检索服务时自动跳过，不会伪造引用来源。", true),
+    checkRow("code_network", "允许角色编写的 Python 访问网络", "默认禁止，推荐保持关闭；开启后角色代码可对外发送请求，请只用于不含敏感信息的案卷。"),
     el("div", {class: "model-status"},
       tag(model.available ? "模型已就绪" : "模型未配置", model.available ? "green" : "amber"),
       el("span", {}, model.available ? "当前模型 · " + model.model : "请先配置 DeepSeek API Key 或自研模型")),
@@ -986,7 +987,13 @@ function renderRun(run) {
       el("div", {class: "row"}, el("div", {role: "status", "aria-live": "polite"},
         el("h2", {}, automation.pause ? "正在暂停" : "正在自动模拟"),
         text(automation.pause ? "当前发言保存后暂停。" : role + " · " + run.next.phase, "muted")),
-      automation.pause ? null : button("暂停自动推进", () => { automation.pause = true; renderRun(run); }, "secondary"))));
+      automation.pause ? null : button("暂停并取消当前回合", async () => {
+        automation.pause = true;
+        renderRun(run);
+        try { await post(caseUrl() + "/runs/" + run.id + "/cancel", {}); } catch {}
+      }, "secondary")),
+      el("p", {class: "run-progress", "aria-live": "polite"},
+        automation.pause ? "正在取消当前回合…" : "正在准备下一步…")));
   } else if (run.next) {
     const input = area("speech", "", 3000);
     const activeSeat = run.active_seat || run.seat;
@@ -1065,13 +1072,31 @@ async function playHearing(run) {
   if (!run.next || state.automation?.id === run.id || main.querySelector(".run-waiting:not([hidden])")) return;
   const job = {id: run.id, caseId: state.case.id, pause: false};
   const path = caseUrl() + "/runs/" + job.id + "/advance";
+  const progressPath = caseUrl() + "/runs/" + job.id + "/progress";
   const isOpen = () => state.case?.id === job.caseId && state.run?.id === job.id;
   state.automation = job;
   renderRun(run);
   let current = run;
+  async function pollProgress() {
+    if (!isOpen() || state.automation !== job) return;
+    try {
+      const info = await api(progressPath);
+      const node = main.querySelector(".run-progress");
+      if (node && info?.message) node.textContent = info.message;
+    } catch {}
+  }
   try {
     while (current.next && !job.pause && isOpen() && state.automation === job) {
-      current = await post(path, {revision: current.revision, auto_play: true});
+      const timer = setInterval(pollProgress, 700);
+      pollProgress();
+      try {
+        current = await post(path, {revision: current.revision, auto_play: true});
+      } catch (error) {
+        if (!job.pause) throw error;
+        break;
+      } finally {
+        clearInterval(timer);
+      }
       if (isOpen() && state.automation === job) renderRun(current);
     }
   } finally {
@@ -1079,7 +1104,7 @@ async function playHearing(run) {
       state.automation = null;
       if (isOpen()) {
         renderRun(current);
-        if (job.pause && current.next) showNotice("已暂停。可以亲自发言，或继续自动模拟。");
+        if (job.pause && current.next) showNotice("已暂停并取消当前回合。可以继续自动模拟。");
       }
     }
   }

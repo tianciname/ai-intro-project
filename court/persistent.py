@@ -1,4 +1,6 @@
 """Store each completed turn before advancing the public revision."""
+import threading
+import time
 from uuid import uuid4
 from typing import Literal
 
@@ -9,7 +11,7 @@ from pydantic import Field
 from .accounts import current_user
 from .live import Move, Room, schedule
 from .hearing import simulate
-from .provider import Provider, ProviderError, generate
+from .provider import Provider, ProviderError, TurnCancelled, generate
 from .rag import retrieve_for_turn
 from .model import config
 from .schemas import Docket, Input
@@ -17,6 +19,27 @@ from .storage import database
 from .workspace import require_case, validate_docket
 
 router = APIRouter(prefix="/api/cases/{case_id}/runs")
+
+_ACTIVE_RUNS: dict[str, dict] = {}
+_ACTIVE_LOCK = threading.Lock()
+
+
+def _progress_update(run_id, patch=None, **kwargs):
+    update = dict(patch or {})
+    update.update(kwargs)
+    with _ACTIVE_LOCK:
+        entry = _ACTIVE_RUNS.get(run_id)
+        if entry is not None:
+            entry.update(update)
+            entry["updated_at"] = time.time()
+
+
+def _progress_snapshot(run_id):
+    with _ACTIVE_LOCK:
+        entry = _ACTIVE_RUNS.get(run_id)
+        if entry is None:
+            return {"state": "idle", "message": "当前没有正在推进的回合。"}
+        return {key: value for key, value in entry.items() if not key.startswith("_")}
 
 
 class StartRun(Input):
@@ -27,6 +50,7 @@ class StartRun(Input):
     early_stop: bool = True
     swap_order: bool = False
     web_search: bool = False
+    code_network: bool = False
 
 
 class RunMove(Input):
@@ -60,7 +84,8 @@ def snapshot(room, versions):
         "debate_decisions": room.debate_decisions,
         "summaries": room.summaries,
         "rag_enabled": room.rag_enabled, "early_stop": room.early_stop,
-        "swap_order": room.swap_order, "web_search": room.web_search, "case_id": room.case_id,
+        "swap_order": room.swap_order, "web_search": room.web_search,
+        "code_network": room.code_network, "case_id": room.case_id,
         "converged": room.converged, "stale_debate_turns": room.stale_debate_turns,
     }
 
@@ -71,6 +96,7 @@ def restore(run_id, data):
                 early_stop=data.get("early_stop", False),
                 swap_order=data.get("swap_order", False),
                 web_search=data.get("web_search", False),
+                code_network=data.get("code_network", False),
                 case_id=data.get("case_id", ""),
                 human_seats=data.get("seats") or [])
     room.events = data["events"]
@@ -129,6 +155,7 @@ def start_run(case_id: str, data: StartRun, user=Depends(current_user)):
         room = Room(docket, primary_seat, schedule(1 if adaptive else limit, roles, swap_order=data.swap_order),
                     adaptive=adaptive, max_rounds=limit, early_stop=data.early_stop,
                     swap_order=data.swap_order, web_search=data.web_search,
+                    code_network=data.code_network,
                     case_id=case_id, human_seats=human_seats)
         materials = db.execute("""
             SELECT id,version,evidence_code FROM court_materials
@@ -199,6 +226,31 @@ def checkpoint(case_id: str, run_id: str, revision: int, user=Depends(current_us
                          for entry in before["docket"]["evidence"]]}
 
 
+@router.get("/{run_id}/progress")
+def read_progress(case_id: str, run_id: str, user=Depends(current_user)):
+    with database() as db:
+        require_case(db, case_id, user["id"])
+        require_run(db, case_id, run_id)
+    return _progress_snapshot(run_id)
+
+
+@router.post("/{run_id}/cancel")
+def cancel_run(case_id: str, run_id: str, user=Depends(current_user)):
+    with database() as db:
+        require_case(db, case_id, user["id"])
+        require_run(db, case_id, run_id)
+    with _ACTIVE_LOCK:
+        entry = _ACTIVE_RUNS.get(run_id)
+        event = entry.get("_cancel") if entry else None
+        if entry is not None and event is not None:
+            entry["message"] = "正在取消本轮推进…"
+            entry["updated_at"] = time.time()
+    if event is None:
+        return {"cancelled": False, "message": "当前没有正在推进的回合。"}
+    event.set()
+    return {"cancelled": True, "message": "已请求取消本轮推进。"}
+
+
 @router.post("/{run_id}/advance")
 def advance_run(case_id: str, run_id: str, data: RunMove, user=Depends(current_user)):
     with database() as db:
@@ -220,11 +272,29 @@ def advance_run(case_id: str, run_id: str, data: RunMove, user=Depends(current_u
             provider = Provider(server=True)
         if room.adaptive:
             moderator = Provider(server=True)
+    cancel_event = threading.Event()
+    started = time.time()
+    with _ACTIVE_LOCK:
+        _ACTIVE_RUNS[run_id] = {
+            "state": "running", "revision": data.revision, "stage": "starting",
+            "message": "正在开始推进本轮庭审…", "code_round": 0, "purpose": "",
+            "started_at": started, "updated_at": started, "_cancel": cancel_event,
+        }
     try:
         room.advance(Move(revision=data.revision, speech=data.speech, topic=data.topic, provider=provider),
-                     moderator=moderator, auto_play=data.auto_play, require_model=True)
+                     moderator=moderator, auto_play=data.auto_play, require_model=True,
+                     cancel_event=cancel_event,
+                     progress=lambda patch: _progress_update(run_id, patch))
+    except TurnCancelled as exc:
+        raise HTTPException(409, str(exc)) from None
     except ProviderError as exc:
         raise HTTPException(502, str(exc)) from None
+    else:
+        _progress_update(run_id, stage="saving", message="本轮发言已生成，正在保存庭审记录…")
+    finally:
+        with _ACTIVE_LOCK:
+            if (_ACTIVE_RUNS.get(run_id) or {}).get("_cancel") is cancel_event:
+                _ACTIVE_RUNS.pop(run_id, None)
     with database() as db:
         require_case(db, case_id, user["id"])
         claimed = db.execute("""

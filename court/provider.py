@@ -4,12 +4,14 @@ import json
 import re
 import socket
 import threading
+import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, ProxyHandler
 
 from pydantic import Field, SecretStr
 
+from .code_audit import code_digest, record_code_audit
 from .code_runner import run_python
 from .law import LAWS, applicable
 from .model import NoRedirect, config, connection_settings
@@ -22,6 +24,7 @@ from .schemas import Input
 ELEMENT_STATUSES = {"satisfied", "unsatisfied", "disputed", "unknown"}
 MAX_CODE_ROUNDS = 3
 CODE_TIMEOUT = 20
+CODE_TOTAL_SECONDS = 45
 
 
 class Provider(Input):
@@ -34,6 +37,10 @@ class Provider(Input):
 
 class ProviderError(Exception):
     pass
+
+
+class TurnCancelled(Exception):
+    """用户取消当前推进；本轮不保存，保持原 revision 可继续。"""
 
 
 _REASONING = threading.local()
@@ -424,20 +431,25 @@ def _code_output(result):
     return "\n\n".join(parts) or "（代码运行完成，无标准输出）"
 
 
-def code_trace_step(code, purpose, result, index):
+def code_trace_step(code, purpose, result, index, timeout=None):
     status = "ok" if result.get("status") == "ok" else result.get("status", "error")
     detail = f"自由编写并运行 Python（第 {index} 次）· {purpose}；退出码 {result.get('exit_code')}，用时 {result.get('duration_ms', 0)} ms"
     if result.get("error"):
         detail += "；" + str(result["error"])
+    network = result.get("network", "blocked")
+    detail += f"；联网策略：{'允许' if network == 'allowed' else '禁止'}"
+    if result.get("network_attempts"):
+        detail += f"（拦截 {result['network_attempts']} 次联网尝试）"
     step = {
         "kind": "code",
         "tool": "python.run",
         "title": "自由编写 Python · " + purpose,
-        "args": {"round": index, "timeout_sec": CODE_TIMEOUT, "exit_code": result.get("exit_code")},
+        "args": {"round": index, "timeout_sec": timeout or CODE_TIMEOUT, "exit_code": result.get("exit_code")},
         "detail": detail,
         "code": code[:12000],
         "output": _code_output(result)[:8000],
         "status": "ok" if status == "ok" else "error",
+        "policy": {"network": network, "network_attempts": result.get("network_attempts", 0)},
     }
     if result.get("svg"):
         step["svg"] = result["svg"]
@@ -460,33 +472,89 @@ def code_record(purpose, result, index):
         "错误": result.get("error") or "",
         "生成文件": files,
         "SVG已生成": bool(result.get("svg")),
+        "联网策略": result.get("network", "blocked"),
+        "联网尝试": result.get("network_attempts", 0),
     }
 
 
+def _notify(progress, **update):
+    if progress is None:
+        return
+    try:
+        progress(update)
+    except Exception:
+        pass
+
+
 def generate(provider, step, case, history, report, *, require_verdict=False, rag_bundle=None,
-             summaries=None, web_results=None):
+             summaries=None, web_results=None, allow_code_network=False, cancel_event=None,
+             progress=None, audit_context=None):
     base_ctx = context_for(case, step, history, report, rag_bundle=rag_bundle, summaries=summaries,
                            web_results=web_results)
     code_steps, code_records = [], []
+    code_started = time.monotonic()
     raw = None
     for attempt in range(MAX_CODE_ROUNDS + 1):
-        ctx = base_ctx if not code_records else {**base_ctx, "代码执行记录": code_records}
+        if cancel_event is not None and cancel_event.is_set():
+            raise TurnCancelled("本轮推进已取消。")
+        ctx = {
+            **base_ctx,
+            "代码工具策略": {
+                "联网": "允许" if allow_code_network else "禁止",
+                "单次超时秒": CODE_TIMEOUT,
+                "单轮总预算秒": CODE_TOTAL_SECONDS,
+                "说明": "默认禁止联网；联网尝试会被拦截并记入执行结果。",
+            },
+        }
+        if code_records:
+            ctx["代码执行记录"] = code_records
+        _notify(progress, stage="model_call" if not code_records else "model_after_code",
+                message=("正在请求模型生成发言" if not code_records
+                         else "已获得代码执行结果，模型正在整理发言"),
+                attempt=attempt + 1, code_round=len(code_steps))
         reset_reasoning()
         raw = chat(provider, system_prompt(step["role"], step["action"], verdict=require_verdict), ctx)
+        if cancel_event is not None and cancel_event.is_set():
+            raise TurnCancelled("本轮推进已取消。")
         request = python_request(raw)
         if request is None:
             break
         if attempt >= MAX_CODE_ROUNDS:
             raise ProviderError(f"模型连续请求执行代码超过上限（{MAX_CODE_ROUNDS} 次），请重试本轮。")
+        remaining = CODE_TOTAL_SECONDS - (time.monotonic() - code_started)
+        if remaining < 1:
+            raise ProviderError(f"本轮连续代码执行已用完 {CODE_TOTAL_SECONDS} 秒总预算，请重试本轮。")
         code, purpose = request
+        run_timeout = min(CODE_TIMEOUT, max(1, int(remaining)))
+        round_no = len(code_steps) + 1
+        _notify(progress, stage="code_running",
+                message=f"正在运行角色编写的 Python（第 {round_no} 次）· {purpose}",
+                code_round=round_no, purpose=purpose)
         try:
-            result = run_python(code, ctx, timeout=CODE_TIMEOUT)
+            result = run_python(code, ctx, timeout=run_timeout,
+                                allow_network=allow_code_network, cancel_event=cancel_event)
         except (ValueError, OSError) as exc:
             result = {"status": "error", "exit_code": None, "stdout": "", "stderr": str(exc),
-                      "duration_ms": 0, "files": [], "svg": "", "error": str(exc)}
-        code_steps.append(code_trace_step(code, purpose, result, len(code_steps) + 1))
-        code_records.append(code_record(purpose, result, len(code_steps)))
+                      "duration_ms": 0, "files": [], "svg": "", "network": "allowed" if allow_code_network else "blocked",
+                      "network_attempts": 0, "error": str(exc)}
+        context = audit_context or {}
+        record_code_audit({
+            "case_id": context.get("case_id", ""), "role": step.get("role", ""),
+            "action": step.get("action", ""), "round": round_no, "purpose": purpose,
+            "code_sha256": code_digest(code), "code_chars": len(code),
+            "status": result.get("status"), "exit_code": result.get("exit_code"),
+            "duration_ms": result.get("duration_ms", 0), "timeout_sec": run_timeout,
+            "network": result.get("network", "blocked"),
+            "network_attempts": result.get("network_attempts", 0),
+            "files": [item["name"] for item in (result.get("files") or [])[:12]],
+            "svg": bool(result.get("svg")),
+        })
+        if result.get("status") == "cancelled" or (cancel_event is not None and cancel_event.is_set()):
+            raise TurnCancelled("本轮推进已取消。")
+        code_steps.append(code_trace_step(code, purpose, result, round_no, run_timeout))
+        code_records.append(code_record(purpose, result, round_no))
     reasoning = last_reasoning()
+    _notify(progress, stage="validating", message="正在校验引用与发言格式", code_round=len(code_steps))
     required = {"topic", "speech", "refs", "laws", "reply"}
     # 多出的键（模型偶尔附加解释字段）忽略即可，缺少必需键才视为结构错误。
     if not isinstance(raw, dict) or not required <= raw.keys():

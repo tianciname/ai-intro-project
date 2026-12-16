@@ -1,12 +1,20 @@
 """角色自由 Python 代码工具：执行隔离、上下文传递、模型多轮工具循环与轨迹。"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from court.code_runner import run_python
 from court.hearing import simulate
 from court.live import Move, Room, schedule
 from court.prompts import system_prompt
-from court.provider import Provider, ProviderError, generate
+from court.provider import Provider, ProviderError, TurnCancelled, generate
 from court.server import EXAMPLES
 
 
@@ -70,6 +78,84 @@ class CodeRunnerTest(unittest.TestCase):
         self.assertIn("python", text)
         self.assertIn("input.json", text)
         self.assertIn("自由编写", text)
+        self.assertIn("联网默认禁止", text)
+
+    def test_network_blocked_by_default_and_attempts_logged(self):
+        code = (
+            "import urllib.request\n"
+            "try:\n"
+            "    urllib.request.urlopen('http://127.0.0.1:9', timeout=1)\n"
+            "except Exception as exc:\n"
+            "    print(type(exc).__name__)\n"
+        )
+        result = run_python(code, {})
+        self.assertEqual(result["status"], "ok", result)
+        self.assertEqual(result["network"], "blocked")
+        self.assertGreaterEqual(result["network_attempts"], 1)
+        self.assertIn("URLError", result["stdout"])
+
+    def test_network_allowed_when_case_enables_it(self):
+        result = run_python("import socket\nprint(socket.gethostbyname('localhost'))\n", {}, allow_network=True)
+        self.assertEqual(result["status"], "ok", result)
+        self.assertEqual(result["network"], "allowed")
+        self.assertEqual(result["network_attempts"], 0)
+
+    def test_memory_limit_stops_large_allocation(self):
+        result = run_python("x = bytearray(700 * 1024 * 1024)\nprint(len(x))\n", {}, timeout=10)
+        self.assertNotEqual(result["status"], "ok", result)
+        self.assertLess(result["duration_ms"], 8000)
+
+    def test_output_length_is_capped(self):
+        result = run_python("print('x' * 50000)\n", {})
+        self.assertEqual(result["status"], "ok", result)
+        self.assertLess(len(result["stdout"]), 12500)
+
+    def test_cancel_event_stops_running_code(self):
+        event = threading.Event()
+        timer = threading.Timer(0.3, event.set)
+        timer.start()
+        started = time.monotonic()
+        try:
+            result = run_python("import time\ntime.sleep(10)\n", {}, timeout=10, cancel_event=event)
+        finally:
+            timer.cancel()
+        elapsed = time.monotonic() - started
+        self.assertEqual(result["status"], "cancelled")
+        self.assertLess(elapsed, 4)
+
+    def test_timeout_kills_child_process_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / "child.pid"
+            code = (
+                "import subprocess, sys, time\n"
+                "child = subprocess.Popen([sys.executable, '-c', "
+                "\"import os, time; open(r'%s', 'w').write(str(os.getpid())); time.sleep(30)\"])\n"
+                "time.sleep(30)\n"
+            ) % pidfile.as_posix()
+            started = time.monotonic()
+            result = run_python(code, {}, timeout=1)
+            elapsed = time.monotonic() - started
+            self.assertEqual(result["status"], "timeout", result)
+            self.assertLess(elapsed, 5)
+            deadline = time.monotonic() + 2
+            while not pidfile.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if pidfile.exists():
+                pid = pidfile.read_text(encoding="utf-8").strip()
+                time.sleep(0.2)
+                self.assertFalse(self._process_alive(pid), f"子进程 {pid} 未被清理")
+
+    @staticmethod
+    def _process_alive(pid):
+        if os.name == "nt":
+            output = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                                    capture_output=True, text=True, timeout=10).stdout
+            return pid in output
+        try:
+            os.kill(int(pid), 0)
+            return True
+        except OSError:
+            return False
 
 
 class AgentCodeLoopTest(unittest.TestCase):
@@ -140,6 +226,71 @@ class AgentCodeLoopTest(unittest.TestCase):
                 generate(Provider(model="test"), step, EXAMPLES[0], [], simulate(EXAMPLES[0]))
         self.assertIn("超过上限", str(ctx.exception))
         self.assertEqual(len(calls), 4)
+
+    def test_generate_records_audit_and_network_policy(self):
+        step = debate_step()
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            def fake_chat(provider, system, body, test=False):
+                calls.append(body)
+                if len(calls) == 1:
+                    self.assertEqual(body["代码工具策略"]["联网"], "禁止")
+                    return {"python": "print('审计测试', 6 * 7)", "purpose": "核对乘积"}
+                return {"topic": "agreement", "speech": "经代码核对，乘积为四十二。",
+                        "refs": [], "laws": [], "reply": None}
+
+            with patch.dict(os.environ, {"COURT_DATA_DIR": tmp}), \
+                    patch("court.provider.chat", side_effect=fake_chat):
+                event = generate(Provider(model="test"), step, EXAMPLES[0], [], simulate(EXAMPLES[0]),
+                                 audit_context={"case_id": "case-audit-test"})
+            self.assertEqual(event["code_steps"][0]["policy"]["network"], "blocked")
+            lines = (Path(tmp) / "code-audit.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 1)
+            record = json.loads(lines[0])
+            self.assertEqual(record["case_id"], "case-audit-test")
+            self.assertEqual(record["purpose"], "核对乘积")
+            self.assertEqual(record["network"], "blocked")
+            self.assertEqual(len(record["code_sha256"]), 64)
+
+    def test_generate_respects_case_network_switch(self):
+        step = debate_step()
+        calls = []
+
+        def fake_chat(provider, system, body, test=False):
+            calls.append(body)
+            if len(calls) == 1:
+                self.assertEqual(body["代码工具策略"]["联网"], "允许")
+                return {"python": "print('network-switch')", "purpose": "确认开关"}
+            return {"topic": "agreement", "speech": "已确认案件级代码联网开关生效。",
+                    "refs": [], "laws": [], "reply": None}
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(os.environ, {"COURT_DATA_DIR": tmp}), \
+                patch("court.provider.chat", side_effect=fake_chat):
+            event = generate(Provider(model="test"), step, EXAMPLES[0], [], simulate(EXAMPLES[0]),
+                             allow_code_network=True)
+        self.assertEqual(event["code_steps"][0]["policy"]["network"], "allowed")
+
+    def test_generate_cancel_event_aborts_before_code_runs(self):
+        step = debate_step()
+        event_flag = threading.Event()
+
+        def fake_chat(provider, system, body, test=False):
+            event_flag.set()
+            return {"python": "print('should not run')", "purpose": "取消测试"}
+
+        with patch("court.provider.chat", side_effect=fake_chat):
+            with self.assertRaises(TurnCancelled):
+                generate(Provider(model="test"), step, EXAMPLES[0], [], simulate(EXAMPLES[0]),
+                         cancel_event=event_flag)
+
+    def test_generate_code_total_budget_guard(self):
+        step = debate_step()
+        with patch("court.provider.chat", side_effect=[{"python": "print(1)", "purpose": "预算"}]), \
+                patch("court.provider.CODE_TOTAL_SECONDS", 0):
+            with self.assertRaises(ProviderError) as ctx:
+                generate(Provider(model="test"), step, EXAMPLES[0], [], simulate(EXAMPLES[0]))
+        self.assertIn("总预算", str(ctx.exception))
 
     def test_live_trace_includes_python_run_step(self):
         calls = []

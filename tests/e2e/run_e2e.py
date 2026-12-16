@@ -140,7 +140,8 @@ def main():
             assert s2 == 200, asset
             if asset.endswith("workspace.js"):
                 assert "trace-output" in content and "代码运行生成的图表" in content, "自由代码轨迹展示未部署"
-        R.ok("C01", "首页与静态资源 200（含自由代码轨迹前端展示）")
+                assert "run-progress" in content and "code_network" in content, "推进进度或代码联网开关未部署"
+        R.ok("C01", "首页与静态资源 200（含自由代码轨迹、进度与代码联网开关）")
     call("C01", c01)
 
     def c02():
@@ -547,6 +548,14 @@ def main():
         assert s == 404, (s, body)
         R.ok("C72", "不存在的检索记录复查返回 404")
     call("C72", c72)
+
+    def c78():
+        s, _, body = main.get(f"/api/cases/{R.case_id}/runs/nonexistent/progress")
+        assert s == 404, (s, body)
+        s2, _, body2 = main.post(f"/api/cases/{R.case_id}/runs/nonexistent/cancel", {})
+        assert s2 == 404, (s2, body2)
+        R.ok("C78", "推进进度与取消接口对不存在的庭审返回 404")
+    call("C78", c78)
 
     # ---------------- 六、持久化庭审（真实模型链路可选） ----------------
     def c39():

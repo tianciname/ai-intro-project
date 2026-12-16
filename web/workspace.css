@@ -846,3 +846,6 @@ button.inspector-button.current { box-shadow: 0 2px 8px rgba(30, 42, 90, .1); }
 .trace-chart { margin-top: .4rem; max-width: 540px; }
 .trace-chart .chart-figure { margin-top: .2rem; }
 .trace-chart .chart-img { max-width: 100%; }
+
+/* 庭审自动推进的实时进度 */
+.run-progress { margin: .55rem 0 0; padding: .5rem .65rem; border-radius: .5rem; background: #f3f5fb; color: #4c5772; font-size: .82rem; line-height: 1.55; }

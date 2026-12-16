@@ -253,6 +253,7 @@ class Room:
     stale_debate_turns: int = 0
     converged: bool = False
     web_search: bool = False
+    code_network: bool = False
     web_cache: dict = field(default_factory=dict, repr=False)
 
     def __post_init__(self):
@@ -302,7 +303,7 @@ class Room:
         return dict(id=self.id, revision=self.index, total=len(self.plan), next=step, seat=self.seat,
                     seats=list(self.human_seats), active_seat=step["role"] if waiting else None,
                     rag=self.rag_enabled, early_stop=self.early_stop, converged=self.converged,
-                    web_search=self.web_search, waiting=waiting, docket=self.case,
+                    web_search=self.web_search, code_network=self.code_network, waiting=waiting, docket=self.case,
                     events=list(self.events), result=self.final, adaptive=self.adaptive,
                     max_rounds=self.max_rounds, summaries=self.summaries or None,
                     debated=len(completed_debates(self.events)))
@@ -422,12 +423,18 @@ class Room:
             self.clerk(f"{ROLES[actor]}补交了 {len(added)} 份材料，登记为 "+"、".join(added)+"。", step["phase"],added)
         return dict(content=move.speech, reply=reply, topic=topic or None, refs=refs, laws=[])
 
-    def advance(self, move, moderator=None, auto_play=False, require_model=False):
+    def advance(self, move, moderator=None, auto_play=False, require_model=False,
+                cancel_event=None, progress=None):
         if move.revision != self.index or self.index >= len(self.plan):
             raise HTTPException(409, "该轮已完成，不能重复发言。")
         self.touched=monotonic()
         step = self.plan[self.index]
         role = step["role"]
+        if progress is not None:
+            try:
+                progress({"stage": "preparing", "message": f"正在准备发言节点：{step.get('phase', '')} · {step['role']}"})
+            except Exception:
+                pass
         if step["action"] == "review":
             self.ensure_summaries(move.provider)
         if auto_play and (move.speech or move.topic or move.reply or move.refs or move.evidence):
@@ -450,7 +457,10 @@ class Room:
                 message = generate(move.provider, step, self.case, self.events, report,
                                    require_verdict=require_model and step["action"] == "review",
                                    rag_bundle=bundle, summaries=self.summaries,
-                                   web_results=web_results)
+                                   web_results=web_results,
+                                   allow_code_network=self.code_network,
+                                   cancel_event=cancel_event, progress=progress,
+                                   audit_context={"case_id": self.case_id})
                 trace = _trace_summary(bundle)
                 if trace:
                     message["rag"] = trace
