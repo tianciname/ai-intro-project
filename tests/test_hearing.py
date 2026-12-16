@@ -206,6 +206,18 @@ class HearingTest(unittest.TestCase):
         self.assertTrue(r["warnings"])
         self.assertEqual(find(r, "agreement")["state"], "missing")
 
+    def test_judge_states_duty_and_prioritizes_gaps(self):
+        report = simulate(EXAMPLES[0])
+        opening = report["events"][1]
+        self.assertEqual(opening["role"], "judge")
+        self.assertIn("不代替任何一方举证", opening["content"])
+        self.assertIn("建议先核对“已还款”", opening["content"])
+        for f in report["findings"]:
+            note = next(e for e in report["events"] if e["seq"] == f["moves"][-1])
+            self.assertEqual(note["role"], "judge")
+            self.assertIn(f["reason"], note["content"])
+            self.assertIn("下一步核验：" + f["next"], note["content"])
+
 
 if __name__ == "__main__":
     unittest.main()

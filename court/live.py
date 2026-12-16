@@ -9,7 +9,7 @@ import re
 from fastapi import APIRouter, HTTPException
 from pydantic import Field, ValidationError
 
-from .hearing import simulate, ROLES
+from .hearing import simulate, ROLES, URGENCY
 from .law import TOPICS
 from .provider import Provider, ProviderError, chat, generate
 from .rag import EvidenceRetriever, retrieve_for_turn, tokenize
@@ -68,6 +68,17 @@ def schedule(rounds, swap_order: bool = False):
     return plan
 
 
+STATUS_RANK = {"checked": 0, "pending": 1, "disputed": 2}
+
+
+def argument_materials(case, issue_key, side, owner_side):
+    """按发言立场挑选本方材料：为己方争点举证优先支持方向，质证对方争点优先反驳方向，并优先已核对原件的材料。"""
+    items = [e for e in case.evidence if issue_key in e.topics and e.side == side]
+    want = "support" if owner_side == side else "against"
+    preferred = [e for e in items if e.direction == want] or items
+    return sorted(preferred, key=lambda e: STATUS_RANK.get(e.status, 1))
+
+
 def local_turn(case, step, history, report):
     role, action = step["role"], step["action"]
     fs = report["findings"]
@@ -76,14 +87,15 @@ def local_turn(case, step, history, report):
     last = history[-1]
     questions = [e for e in history if e["role"] == "judge"]
     covered = {e["topic"] for e in history if e["role"] == role}
-    ranks = {"conflict":0,"pending":1,"missing":2,"covered":3,"idle":4}
+    ranks = URGENCY
     fs = sorted(fs, key=lambda f:(f["key"] in covered, ranks[f["state"]]))
     focus = fs[0]
     def get_topic(key):
         return next((f for f in fs if f["key"] == key), fs[0])
     reply = last["seq"]
     if action == "open":
-        speech = "现在开庭。请先核对以下问题。" + " ".join(f["question"] for f in fs[:2]) + " 请原告陈述请求和依据。"
+        speech = ("现在开庭。本席只归纳卷内材料与双方意见，不代替任何一方举证。请先核对以下问题。"
+                  + " ".join(f["question"] for f in fs[:2]) + " 请原告陈述请求和依据。")
     elif action == "statement":
         return dict(content=case.plaintiff if side=="p" else case.defendant,
                     topic=None, refs=[side.upper()], laws=[], reply=reply)
@@ -92,13 +104,13 @@ def local_turn(case, step, history, report):
             reply = opponent["seq"]
             if opponent["topic"] and (opponent["origin"]=="human" or opponent["topic"] not in covered):
                 focus = get_topic(opponent["topic"])
-        supporting = [e for e in case.evidence if focus["key"] in e.topics and e.side == side]
+        supporting = argument_materials(case, focus["key"], side, focus["owner"])
         lead = f"对方刚才提到“{opponent['content'][:60].rstrip('。')}”。" if opponent and opponent["origin"]=="human" else ""
         if supporting:
             e = supporting[0]
             lead += f"请看 {e.id}《{e.name}》，“{e.text[:70].rstrip('。')}”。"
         if focus["owner"] == side:
-            speech = lead + (f"请对方具体说明对{focus['title']}的异议，是针对来源还是证明范围？"
+            speech = lead + (f"该材料用于证明{focus['title']}，请对方说明对真实性、关联性及证明范围有无异议？"
                              if supporting else f"我方仍需补强{focus['title']}的依据。"+focus["next"])
         else:
             question = TOPICS[focus["key"]].check
@@ -119,6 +131,9 @@ def local_turn(case, step, history, report):
             speech += "请一并核对"+"、".join(own)+"。"
     else:
         speech = report["opinion"]
+        unresolved = [f["title"] for f in report["findings"] if f["state"] in ("conflict", "missing", "pending")]
+        if unresolved:
+            speech += " 尚待核实的争点：" + "、".join(unresolved) + "。请结合原件与举证责任继续核对。"
         human = next((e for e in reversed(history) if e["origin"]=="human"), None)
         if human and human["topic"]:
             focus = get_topic(human["topic"])

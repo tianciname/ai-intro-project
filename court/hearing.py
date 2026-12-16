@@ -12,6 +12,23 @@ ROLES = {"judge": "法官", "clerk": "书记员", "p": "原告", "d": "被告",
 STATES = {"missing": "缺少材料", "pending": "待核原件", "conflict": "存在争议",
           "covered": "有材料支持", "idle": "未见明确主张"}
 PHASES = ["开庭", "当事人陈述", "举证与质证", "法庭辩论", "归纳与评议"]
+# 法官安排核对顺序：争议/疑点 → 待核原件 → 缺少材料 → 已有材料 → 未提出
+URGENCY = {"conflict": 0, "pending": 1, "missing": 2, "covered": 3, "idle": 4}
+
+
+def issue_state(issue):
+    """按证据规则给出单个争点的复核状态，供法官开庭排序与评议使用。"""
+    if not issue.raised and not issue.con:
+        return "idle"
+    if not issue.pro:
+        if issue.ack_status == "confirmed" and not issue.con and not issue.contested and not issue.flags:
+            return "covered"
+        if issue.ack_status == "confirmed":
+            return "conflict"
+        return "missing"
+    if issue.con or issue.contested or issue.flags:
+        return "conflict"
+    return "pending" if not issue.checked else "covered"
 
 
 def ids(items):
@@ -278,42 +295,43 @@ class Counsel:
 
 
 class Judge:
+    """模拟审判长：只归纳卷内材料与双方意见，不代替任何一方举证。"""
+
     def call(self, book, case, issues):
         kind = {"loan":"自然人之间的民间借贷纠纷", "copyright":"著作权争议", "general":"一般民事争议的材料整理"}[case.kind]
+        ranked = sorted((i for i in issues if URGENCY[issue_state(i)] < 3),
+                        key=lambda i: URGENCY[issue_state(i)])[:2]
+        focus = "建议先核对" + "、".join(f"“{i.spec.title}”" for i in ranked) + "。" if ranked else ""
         book.log(0, "judge", f"本次按{kind}进行模拟。围绕{'、'.join(i.spec.title for i in issues)}展开。"
-                 "双方请区分亲历事实与推测，逐项说明证据所能证明的内容。", laws=["P90", "P91"])
+                 "本席只归纳卷内材料与双方意见，不代替任何一方举证。"
+                 "双方请区分亲历事实与推测，逐项说明证据所能证明的内容。" + focus, laws=["P90", "P91"])
 
     def review(self, issue, debate, book):
         start, attack, response = debate
         assert start["seq"] == attack["reply"] and response["reply"] == attack["seq"]
         pro, con = issue.pro, issue.con
-        if not issue.raised and not con:
-            state, reason = "idle", "未定位到明确的独立抗辩或对应支持材料。不能据此推定对方承认了请求。"
-        elif not pro:
-            if issue.ack_status == "confirmed" and not con and not issue.contested and not issue.flags:
-                state = "covered"
-                reason = f"虽无单独提交的支持材料，但录入人已人工确认被告陈述构成对“{issue.spec.title}”的自认，按《民事诉讼法解释》第 92 条暂记为有依据支持。"
-            elif issue.ack_status == "confirmed":
-                state = "conflict"
-                reason = f"录入人已确认被告存在自认表述，但同时存在反向材料或疑点，本轮保留争议。"
-            else:
-                state = "missing"
-                reason = f"尚无材料被标为支持“{issue.spec.title}”。仅凭当前陈述无法在本轮核实这一事实。"
-                if con:
-                    reason += f"另有反向材料 {label(con)}，也需审查。"
-        elif con or issue.contested or issue.flags:
-            state = "conflict"
-            reason = f"支持材料有 {label(pro)}。"
+        state = issue_state(issue)
+        if state == "idle":
+            reason = "未定位到明确的独立抗辩或对应支持材料。不能据此推定对方承认了请求。"
+        elif state == "missing":
+            reason = f"尚无材料被标为支持“{issue.spec.title}”。仅凭当前陈述无法在本轮核实这一事实。"
             if con:
-                reason += f"反向材料 {label(con)} 指向不同结论。"
-            if issue.contested:
-                reason += f"{label(issue.contested)} 的真实性仍有异议。"
-            reason += "双方回应尚未消除疑点，本轮保留争议。"
-        elif not issue.checked:
-            state = "pending"
+                reason += f"另有反向材料 {label(con)}，也需审查。"
+        elif state == "conflict":
+            if not pro and issue.ack_status == "confirmed":
+                reason = "录入人已确认被告存在自认表述，但同时存在反向材料或疑点，本轮保留争议。"
+            else:
+                reason = f"支持材料有 {label(pro)}。"
+                if con:
+                    reason += f"反向材料 {label(con)} 指向不同结论。"
+                if issue.contested:
+                    reason += f"{label(issue.contested)} 的真实性仍有异议。"
+                reason += "双方回应尚未消除疑点，本轮保留争议。"
+        elif state == "pending":
             reason = f"{label(pro)} 已列入支持材料，但尚未标记为核对过原件，暂不将其作为确定事实。"
+        elif not pro and issue.ack_status == "confirmed":
+            reason = f"虽无单独提交的支持材料，但录入人已人工确认被告陈述构成对“{issue.spec.title}”的自认，按《民事诉讼法解释》第 92 条暂记为有依据支持。"
         else:
-            state = "covered"
             reason = f"录入人已标记 {label(issue.checked)} 核对过原件，该项有材料可供审查。仍须核实真实性、合法性和关联性。"
         if issue.flags:
             reason += "".join(issue.flags)
@@ -336,7 +354,7 @@ class Judge:
             reason += ev_score["dedup_note"]
         refs = (["D"] if issue.acknowledgment else []) + ids(issue.sources)
         laws = list(dict.fromkeys([*issue.laws, "P108"]))
-        note = book.log(4, "judge", reason, issue.key, refs, laws, response["seq"])
+        note = book.log(4, "judge", f"{reason}下一步核验：{issue.spec.ask}", issue.key, refs, laws, response["seq"])
         return dict(key=issue.key, title=issue.spec.title, question=issue.spec.question,
                     owner=issue.spec.owner, state=state, status=STATES[state], reason=reason, arguments=issue.arguments,
                     positive=ids(pro), negative=ids(con), laws=laws, quotes=issue.quotes,
