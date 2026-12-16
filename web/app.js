@@ -57,7 +57,23 @@ function refChips(refs=[]){
   return [...new Set(refs)].map(r=>btn("ref",h(({P:"原告陈述",D:"被告陈述"})[r]||r),"","chip",r)).join("");
 }
 function lawChips(keys=[]){
-  return keys.map(k=>btn("law",C.laws[k].title+" 第"+C.laws[k].number+"条","","chip law",k)).join("");
+  return keys.filter(k=>C.laws[k]).map(k=>btn("law",C.laws[k].title+" 第"+C.laws[k].number+"条","","chip law",k)).join("");
+}
+
+function ragTraceHTML(retrieved){
+  if(!retrieved)return "";
+  const formatLaw=law=>law.code+" "+law.title+(law.temporal_status==="retroactivity_check"?"（需核旧法）":"");
+  const fields=[
+    ["支持法条",(retrieved.laws||[]).map(formatLaw)],
+    ["反驳法条",(retrieved.counter_laws||[]).map(formatLaw)],
+    ["证据片段",(retrieved.chunks||[]).map(chunk=>chunk.chunk_id+" "+chunk.name)],
+    ["参考类案",(retrieved.cases||[]).map(item=>item.title)],
+    ["时间效力提醒",retrieved.temporal_warnings||[]],
+  ];
+  const lines=fields.filter(([,items])=>items.length).map(([label,items])=>`<small>${h(label)}　${h(items.join("、"))}</small>`);
+  if(!lines.length)return "";
+  const date=retrieved.case_date?" · 案发 "+h(retrieved.case_date):"";
+  return `<details class="ragTrace"><summary>RAG 双路检索依据（${h(retrieved.mode||"bm25")}${date}）</summary>${lines.join("")}</details>`;
 }
 
 function renderInside(){
@@ -92,7 +108,7 @@ function renderEvents(){
       <div><div class="eTop"><strong>${C.roles[e.role]}</strong>${e.topic?`<small>${C.topics[e.topic].title}</small>`:""}${e.reply?btn("jump","回应 #"+e.reply,"","reply",e.reply):""}${originLabel(e)}
       <small class="seq">#${String(e.seq).padStart(2,"0")}</small></div>
       ${e.context?`<small>背景 · ${h(e.context)}</small>`:""}<p>${h(e.content)}</p>${traceHTML(e.trace)}
-      ${e.refs.length||e.laws.length?`<div class="chips">${refChips(e.refs)}${lawChips(e.laws)}</div>`:""}${e.novelty&&!e.novelty.is_novel?`<small class="staleTag">未引入新证据或法条（与近期辩论相似度 ${Math.round((e.novelty.similarity||0)*100)}%）</small>`:""}</div></article>`;
+      ${e.refs.length||e.laws.length?`<div class="chips">${refChips(e.refs)}${lawChips(e.laws)}</div>`:""}${e.novelty&&!e.novelty.is_novel?`<small class="staleTag">未引入新证据或法条（与近期辩论相似度 ${Math.round((e.novelty.similarity||0)*100)}%）</small>`:""}${ragTraceHTML(e.rag||e.retrieved)}</div></article>`;
   }).join("");
   if(running || active())log.scrollTop=log.scrollHeight;
 }
