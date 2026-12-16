@@ -74,6 +74,8 @@ class BranchRun(Input):
     event_seq: int = Field(ge=1)
     mode: Literal["continue", "rewrite"]
     value: str = Field(default="", max_length=3000)
+    role: Literal["p_lawyer", "d_lawyer", "p", "d", "judge", "witness", "expert"] | None = None
+    all_ai: bool = False
 
 
 class RenameRun(Input):
@@ -150,13 +152,30 @@ def save_snapshot(db, run_id, data):
     db.execute("INSERT INTO court_checkpoints VALUES (%s,%s,%s)", (run_id, data["revision"], Jsonb(data)))
 
 
-def copy_checkpoints(db, source_id, target_id, before_revision):
-    """把分支之前的检查点一并带入新对话，保证每个历史节点仍可继续或改写。"""
-    db.execute("""
-        INSERT INTO court_checkpoints (run_id, revision, snapshot)
-        SELECT %s, revision, snapshot FROM court_checkpoints
+_KEEP_ROLE = object()
+
+
+def copy_checkpoints(db, source_id, target_id, before_revision, human_role=_KEEP_ROLE):
+    """把分支之前的检查点一并带入新对话，保证每个历史节点仍可继续或改写。
+    若指定了 human_role（None 表示全部由 AI 演绎），同步改写副本的席位绑定，
+    这样换角色重审生成的新对话在更早的节点上也不会串回原角色。"""
+    rows = db.execute("""
+        SELECT revision,snapshot FROM court_checkpoints
         WHERE run_id=%s AND revision < %s ORDER BY revision
-    """, (target_id, source_id, before_revision))
+    """, (source_id, before_revision)).fetchall()
+    for row in rows:
+        data = row["snapshot"]
+        if human_role is not _KEEP_ROLE:
+            data = copy.deepcopy(data)
+            data["human_role"] = human_role
+            data["seats"] = [human_role] if human_role else []
+            data["seat"] = human_role or "court"
+            if isinstance(data.get("result"), dict):
+                data["result"] = dict(data["result"])
+                data["result"]["seat"] = human_role or "court"
+                data["result"]["seats"] = [human_role] if human_role else []
+        db.execute("INSERT INTO court_checkpoints (run_id,revision,snapshot) VALUES (%s,%s,%s)",
+                   (target_id, row["revision"], Jsonb(data)))
 
 
 def node_map(db, run_id, events, human_role=None):
@@ -496,13 +515,22 @@ def branch_run(case_id: str, run_id: str, data: BranchRun, user=Depends(current_
                 raise HTTPException(422, "这是这段对话的最后一步，后面没有可继续的环节了。")
             child_id = uuid4().hex
             room = restore(child_id, after_snapshot)
+            if data.all_ai:
+                new_role = None
+            elif data.role:
+                new_role = data.role
+            else:
+                new_role = room.human_seats[0] if room.human_seats else None
+            room.human_seats = [new_role] if new_role else []
+            room.seat = new_role or "court"
             change = {"mode": "continue", "event_seq": data.event_seq, "revision": after,
-                      "role": event.get("role", ""), "phase": event.get("phase", "")}
+                      "role": event.get("role", ""), "phase": event.get("phase", ""),
+                      "new_role": new_role}
             child = db.execute("""
                 INSERT INTO court_runs (id,case_id,parent_id,fork_revision,change,model_id,current_revision)
                 VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *
             """, (child_id, case_id, run_id, after, Jsonb(change), parent["model_id"], after)).fetchone()
-            copy_checkpoints(db, run_id, child_id, after)
+            copy_checkpoints(db, run_id, child_id, after, human_role=new_role)
             save_snapshot(db, child_id, snapshot(room, after_snapshot["material_versions"]))
             return dry_view(room, child, db)
         if not data.value.strip():
@@ -539,7 +567,7 @@ def branch_run(case_id: str, run_id: str, data: BranchRun, user=Depends(current_
             INSERT INTO court_runs (id,case_id,parent_id,fork_revision,change,model_id,current_revision)
             VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *
         """, (child_id, case_id, run_id, save_revision, Jsonb(change), parent["model_id"], room.index)).fetchone()
-        copy_checkpoints(db, run_id, child_id, save_revision)
+        copy_checkpoints(db, run_id, child_id, save_revision, human_role=my_role)
         save_snapshot(db, child_id, snapshot_before_rewrite)
         if room.index != save_revision:
             save_snapshot(db, child_id, snapshot(room, versions))

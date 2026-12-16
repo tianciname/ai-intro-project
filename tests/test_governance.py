@@ -186,6 +186,62 @@ class GovernanceAndCounterfactualTest(unittest.TestCase):
         self.assertNotIn("P92", f_rejected["laws"])
         self.assertTrue(f_rejected["acknowledgment"])
 
+    def test_branch_role_switch_payload_and_checkpoint_normalization(self):
+        from pydantic import ValidationError
+        from court.persistent import BranchRun, copy_checkpoints
+        picked = BranchRun(event_seq=2, mode="continue", role="p")
+        self.assertEqual((picked.role, picked.all_ai), ("p", False))
+        observer = BranchRun(event_seq=2, mode="continue", all_ai=True)
+        self.assertEqual((observer.role, observer.all_ai), (None, True))
+        with self.assertRaises(ValidationError):
+            BranchRun(event_seq=2, mode="continue", role="clerk")
+        with self.assertRaises(ValidationError):
+            BranchRun(event_seq=0, mode="continue", role="p")
+
+        original = [
+            {"revision": 0, "snapshot": {
+                "revision": 0, "human_role": None, "seats": [], "seat": "court",
+                "events": [{"seq": 1}], "result": {"seat": "court", "seats": []},
+            }},
+            {"revision": 1, "snapshot": {
+                "revision": 1, "human_role": None, "seats": [], "seat": "court",
+                "events": [{"seq": 1}, {"seq": 2}], "result": None,
+            }},
+        ]
+
+        class FakeDb:
+            def __init__(self, rows):
+                self.rows = rows
+                self.inserts = []
+
+            def execute(self, sql, params):
+                if sql.lstrip().startswith("INSERT"):
+                    self.inserts.append(params)
+                    return self
+                return self
+
+            def fetchall(self):
+                return self.rows
+
+        for human_role, expected_seat, expected_seats in (("p", "p", ["p"]), (None, "court", [])):
+            db = FakeDb(original)
+            copy_checkpoints(db, "src", "dst", 5, human_role=human_role)
+            self.assertEqual([row[1] for row in db.inserts], [0, 1])
+            self.assertTrue(all(row[0] == "dst" for row in db.inserts))
+            first = db.inserts[0][2].obj
+            self.assertEqual(first["human_role"], human_role)
+            self.assertEqual(first["seat"], expected_seat)
+            self.assertEqual(first["seats"], expected_seats)
+            self.assertEqual(first["result"], {"seat": expected_seat, "seats": expected_seats})
+            self.assertEqual(original[0]["snapshot"]["human_role"], None)
+            self.assertEqual(original[0]["snapshot"]["seats"], [])
+        kept = FakeDb([{"revision": 0, "snapshot": {
+            "revision": 0, "human_role": "d_lawyer", "seats": ["d_lawyer"], "seat": "d_lawyer",
+            "events": [], "result": None,
+        }}])
+        copy_checkpoints(kept, "src", "dst", 1)
+        self.assertEqual(kept.inserts[0][2].obj["human_role"], "d_lawyer")
+
     def test_snapshot_restore_normalizes_legacy_multi_seat_and_keeps_governance(self):
         from court.live import Room, schedule
         from court.persistent import restore, snapshot
