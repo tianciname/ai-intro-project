@@ -1123,3 +1123,24 @@ button.inspector-button.current { box-shadow: 0 2px 8px rgba(30, 42, 90, .1); }
   .case-sidebar, .sidebar-backdrop { transition: none; }
   .spinner { animation: none; }
 }
+@media (min-width: 1100px) {
+  .practice-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .practice-card.featured { grid-column: span 2; }
+}
+.practice-card.featured {
+  border-color: #b9c6ff;
+  background: linear-gradient(145deg, #f4f7ff, #fff 64%);
+  box-shadow: 0 14px 34px rgba(61, 82, 190, .12);
+}
+.practice-card.featured h3 { font-size: 1.2rem; }
+.practice-features { display: flex; flex-wrap: wrap; gap: 4px; margin: -2px 0 .85rem; }
+.practice-features .tag { padding: 2px 7px; font-size: .68rem; }
+.evidence-tags { display: flex; align-items: center; gap: 6px; flex: none; }
+.evidence-kind { padding: 1px 5px; border-radius: 5px; background: #eef2ff; color: #4656b8; font-size: .68rem; font-weight: 600; }
+.evidence-file { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+.doc-preview { max-height: 56dvh; margin: 0; padding: 12px; overflow: auto; border: 1px solid #e2e7f4; border-radius: 10px; background: #f6f8fd; color: #25304a; font: .82rem/1.6 ui-monospace, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
+.law-search-panel .law-results { display: grid; gap: 8px; margin-top: 10px; }
+.law-results h4 { margin: 8px 0 2px; color: #4454bd; font-size: .8rem; }
+.law-result { display: grid; gap: 2px; padding: 8px 9px; border: 1px solid #e3e9f5; border-radius: 9px; background: #fafbff; }
+.law-result strong { font-size: .8rem; }
+.law-result p { margin: 0; font-size: .76rem; line-height: 1.55; }

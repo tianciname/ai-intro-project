@@ -167,7 +167,7 @@ class WorkspaceAcceptance(unittest.TestCase):
     def test_practice_library_and_followup(self):
         cases = self.client.get("/api/cases/practice").json()
         self.assertEqual({item["key"] for item in cases}, {
-            "loan-transfer", "contract-delivery", "artwork-authority", "loan-note",
+            "full-spectrum-simulation", "loan-transfer", "contract-delivery", "artwork-authority", "loan-note",
             "stress-35m-offset",
         })
         created = self.post("/api/cases/practice/loan-transfer", {}, 201)

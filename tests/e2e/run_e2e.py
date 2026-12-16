@@ -267,8 +267,9 @@ def main():
         s1, _, cases = main.get("/api/cases")
         s2, _, practice = main.get("/api/cases/practice")
         assert s1 == 200 and isinstance(cases, list)
-        assert s2 == 200 and len(practice) == 5, (s2, practice)
+        assert s2 == 200 and len(practice) == 6, (s2, practice)
         assert any(item.get("key") == "stress-35m-offset" for item in practice), practice
+        assert any(item.get("key") == "full-spectrum-simulation" and item.get("featured") for item in practice), practice
         R.practice = practice
         R.ok("C13", f"案件列表 {len(cases)} 条，体验案例 {len(practice)} 个")
     call("C13", c13)
@@ -497,6 +498,32 @@ def main():
         assert len(events) == 4 and events[0]["date"] == "2024-03-08", events
         R.ok("C36", f"CSV timeline 任务完成，共 {len(events)} 条事件")
     call("C36", c36)
+
+    def c106():
+        s, _, created = main.post("/api/cases/practice/full-spectrum-simulation", {})
+        assert s == 201 and created.get("id"), (s, created)
+        full_id = created["id"]
+        s2, _, detail = main.get(f"/api/cases/{full_id}")
+        assert s2 == 200, (s2, detail)
+        materials = {item["evidence_code"]: item for item in detail["materials"] if item.get("version", 0) > 0}
+        assert set(materials) == {f"E0{i}" for i in range(1, 9)}, sorted(materials)
+        media_types = {item["media_type"] for item in materials.values()}
+        assert {"image/jpeg", "audio/wav", "application/pdf", "text/csv", "text/plain"} <= media_types, media_types
+        csv_id = materials["E04"]["id"]
+        s3, _, job = main.post(f"/api/cases/{full_id}/jobs", {"kind": "transfers", "material_id": csv_id})
+        assert s3 == 202, (s3, job)
+        deadline = time.time() + 30
+        done = None
+        while time.time() < deadline:
+            _, _, done = main.get(f"/api/cases/{full_id}/jobs/{job['id']}")
+            if done["status"] not in ("queued", "running"):
+                break
+            time.sleep(0.3)
+        assert done and done["status"] == "done", done
+        output = done["result"]["output"]
+        assert output["total"] == "85000.00" and len(output["duplicates"]) == 1 and len(output["pending"]) == 1, output
+        R.ok("C106", "全功能演示案自动下发 8 份附件（图片/PDF/CSV/TXT/音频），CSV 代码核对 85000.00 元并识别重复与待核对行")
+    call("C106", c106)
 
     def c37():
         s, _, body = main.get(f"/api/cases/{R.case_id}/research")

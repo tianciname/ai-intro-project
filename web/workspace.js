@@ -178,8 +178,8 @@ function seatsText(seats) {
 function branchLabel(change) {
   if (!change) return "分支";
   const role = change.role ? roleLabel(change.role) : "角色";
-  if (change.mode === "rewrite") return "改写" + role + "发言";
-  if (change.mode === "continue") return "从「" + (change.phase || "一条发言") + "」继续";
+  if (change.mode === "rewrite") return "改写" + role + "发言后重审";
+  if (change.mode === "continue") return "从「" + (change.phase || "一条发言") + "」重新庭审";
   if (change.mode === "speech") return "修改" + role + "陈述";
   if (change.mode === "add_evidence") return "补交材料";
   if (change.mode === "exclude_evidence") return "排除材料";
@@ -277,14 +277,17 @@ async function listCases() {
         [text("还没有案卷。可以新建案件，或从下方体验案例开始。", "empty-state")]))),
     el("section", {class: "practice-section", "aria-label": "体验案例"},
       el("div", {class: "section-heading"}, el("h2", {}, "体验案例"), text("内置案卷和材料，创建后选择角色就能开始一段对话。", "muted")),
-      el("div", {class: "practice-grid"}, ...templates.map((item, index) => panel("practice-card",
+      el("div", {class: "practice-grid"}, ...templates.map((item, index) => panel("practice-card" + (item.featured ? " featured" : ""),
         el("div", {class: "practice-top"}, el("span", {class: "practice-index"}, String(index + 1).padStart(2, "0")),
-          tag(item.label, "green"), el("span", {class: "meta"}, "主要立场：" + sideName(item.seat))),
+          tag(item.label, "green"), item.featured ? tag("全功能演示", "amber") : null,
+          el("span", {class: "meta"}, "主要立场：" + sideName(item.seat))),
         el("h3", {}, item.question), text(item.summary, "muted"),
-        button("创建此案卷", async () => {
+        item.features?.length ? el("div", {class: "practice-features"}, ...item.features.map(name => tag(name))) : null,
+        button(item.featured ? "创建并开始全功能模拟" : "创建此案卷", async () => {
           const result = await post("/api/cases/practice/" + item.key);
           await openCase(result.id);
-        }, "secondary"))))));
+          if (!state.run && state.case?.practice) openNewConversationDialog();
+        }, item.featured ? "primary" : "secondary"))))));
 }
 function showCaseForm(saved = null) {
   const docket = saved?.docket || {};
@@ -361,6 +364,9 @@ async function previewUpload(material, locator = null) {
       if (locator?.start_ms != null) {
         player.addEventListener("loadedmetadata", () => { player.currentTime = locator.start_ms / 1000; });
       }
+    } else if (material.media_type === "text/plain" || material.media_type === "text/csv" ||
+               /\.(txt|csv)$/i.test(material.filename || "")) {
+      target.replaceChildren(el("pre", {class: "doc-preview"}, await blob.text()));
     } else {
       target.replaceChildren(text("这份文件已准备好，可以点击上方「下载原文件」查看。", "muted"));
     }
@@ -441,6 +447,18 @@ function showLocators(evidenceId) {
     card(text("定位只记录位置，不复制原件。对话里点定位，能回到那一页或那一刻。", "muted"), list),
     card(submit), button("返回", () => openCase(state.case.id)));
 }
+function mediaKindLabel(material, item = null) {
+  const type = material?.media_type || "";
+  const name = material?.filename || item?.source || "";
+  if (type.startsWith("image/") || /\.(jpe?g|png|webp|bmp)$/i.test(name)) return "图片";
+  if (type.startsWith("audio/") || /\.(wav|mp3|m4a)$/i.test(name)) return "音频";
+  if (type.startsWith("video/") || /\.(mp4|webm)$/i.test(name)) return "视频";
+  if (type === "application/pdf" || /\.pdf$/i.test(name)) return "PDF";
+  if (type === "text/csv" || /\.csv$/i.test(name)) return "CSV 表格";
+  if (type === "text/plain" || /\.txt$/i.test(name)) return "文本";
+  if (material) return "文件";
+  return "卷内材料";
+}
 function evidenceEntries(docket, manage = false) {
   const saved = state.case;
   const catalog = state.config.public.find(item => item.docket.title === docket.title);
@@ -451,9 +469,22 @@ function evidenceEntries(docket, manage = false) {
     const assets = publicMatch ? (catalog.attachments?.[item.id] || []).map(id => state.config.manifest[id]).filter(Boolean) : [];
     const material = materialByCode.get(item.id);
     const practiceAudio = isPracticeWitnessAudio(item);
+    const kind = mediaKindLabel(material, item);
+    const fileActions = [];
+    if (material) {
+      fileActions.push(button(material.media_type?.startsWith("image/") ? "查看图片" :
+        material.media_type?.startsWith("audio/") ? "播放录音" :
+        material.media_type === "application/pdf" ? "查看 PDF" : "查看原件", () => previewUpload(material), "quiet compact"));
+      if (material.media_type === "text/csv" || /\.csv$/i.test(material.filename || "")) {
+        fileActions.push(button("用代码核对流水", () => showCalculation(material, "transfers", true), "quiet compact"),
+          button("整理时间线", () => showCalculation(material, "timeline", true), "quiet compact"));
+      }
+    }
     const row = el("details", {class: "evidence-row"},
       el("summary", {}, el("span", {class: "evidence-name"}, item.name),
-        el("span", {class: "evidence-side"}, sideName(item.side) + "提交")),
+        el("span", {class: "evidence-tags"},
+          kind !== "卷内材料" ? el("span", {class: "evidence-kind"}, kind) : null,
+          el("span", {class: "evidence-side"}, sideName(item.side) + "提交"))),
       text(item.text, "speech"),
       item.locators?.length ? el("div", {class: "locator-row"}, ...item.locators.map(locator =>
         button(locatorLabel(locator), () => openLocator(item, locator), "locator-chip"))) : null,
@@ -461,8 +492,7 @@ function evidenceEntries(docket, manage = false) {
       practiceAudio ? el("div", {class: "training-audio"}, text("证人陈述 · 合成朗读", "muted"),
         el("audio", {src: "/static/exhibits/practice-witness.wav", controls: "", preload: "none",
           "aria-label": "证人陈述的模拟朗读"})) : null,
-      material ? el("div", {class: "evidence-file"},
-        button("查看原件", () => previewUpload(material), "quiet compact")) : null,
+      fileActions.length ? el("div", {class: "evidence-file"}, ...fileActions) : null,
       manage ? el("div", {class: "evidence-tools"},
         button("标注位置", () => showLocators(item.id), "quiet compact"),
         material ? button(material.version ? "修改登记信息" : "登记为证据", () => showConfirmation(material), "quiet compact") : null) : null);
@@ -538,18 +568,21 @@ async function waitJob(data) {
   }
   throw new Error("任务仍在后台处理，请稍后重试。");
 }
-async function showCalculation(material, kind) {
+async function showCalculation(material, kind, fromSidebar = false) {
   const result = await waitJob({kind, material_id: material.id});
   const output = result.output;
-  screen("form-screen", card(el("h1", {}, kind === "transfers" ? "流水核对" : "时间线"),
+  screen("form-screen", card(el("h1", {}, kind === "transfers" ? "代码分析 · 流水核对" : "代码分析 · 时间线"),
     text(material.filename),
     kind === "transfers" ? text("计入金额 " + output.total + " 元。待核对 " + output.pending.length +
       " 条，排除重复 " + output.duplicates.length + " 条。") :
       text("已整理 " + output.events.length + " 条，待核对 " + output.pending.length + " 条。"),
+    text("系统在隔离的 Python 进程中读取 CSV，按规则去重并汇总；下面是可复现的代码、输入和计算结果。", "muted"),
     el("details", {open: ""}, el("summary", {}, "查看结果"), el("pre", {}, JSON.stringify(output, null, 2))),
-    el("details", {}, el("summary", {}, "查看代码和输入"),
+    el("details", {open: ""}, el("summary", {}, "查看代码和输入"),
       el("pre", {}, result.code), el("pre", {}, JSON.stringify(result.input, null, 2))),
-    button("返回材料", () => showConfirmation(material))));
+    actions(button(fromSidebar ? "返回案卷" : "返回材料", () =>
+      fromSidebar ? (state.run ? renderRun(state.run) : renderEmptyCase()) : showConfirmation(material)),
+      fromSidebar ? button("登记材料信息", () => showConfirmation(material), "quiet") : null)));
   showNotice("");
 }
 
@@ -728,8 +761,9 @@ function renderAttachments(event, run) {
     const isImage = type.startsWith("image/");
     const isAudio = type.startsWith("audio/");
     const isVideo = type.startsWith("video/");
-    const kind = isImage ? "图片" : isAudio ? "音频" : isVideo ? "视频" : (material || assets.length) ? "文件" : "材料";
-    const iconText = {图片: "图", 音频: "音", 视频: "影", 文件: "件", 材料: "卷"}[kind];
+    const kind = material ? mediaKindLabel(material, evidence) : assets.length ? "图片" : "材料";
+    const iconText = kind === "图片" ? "图" : kind === "音频" ? "音" : kind === "视频" ? "影" :
+      kind === "CSV 表格" ? "表" : kind === "文本" ? "文" : kind === "PDF" ? "PDF" : (material || assets.length) ? "件" : "卷";
     const visual = isImage && material ?
       el("img", {class: "attach-thumb", src: caseUrl() + "/materials/" + material.id + "/file", alt: evidence.name, loading: "lazy"}) :
       isImage && assets.length ? el("img", {class: "attach-thumb", src: assets[0].path, alt: evidence.name, loading: "lazy"}) :
@@ -767,8 +801,8 @@ function renderMessageActions(event, run, node) {
     wrap.append(rewrite);
   }
   if (node.can_continue) {
-    const branch = button("从这里分支", () => branchFromEvent(run, event, node), "quiet compact");
-    branch.title = "保留到这条为止的对话，另开一段新对话继续往下演绎";
+    const branch = button("从此节点重审", () => branchFromEvent(run, event, node), "quiet compact");
+    branch.title = "保留到这条为止的庭审记录，另开一段新对话从这里重新往下演绎";
     wrap.append(branch);
   }
   return wrap;
@@ -880,7 +914,7 @@ function renderComposer(run) {
   const automation = state.automation?.id === run.id ? state.automation : null;
   if (run.result) {
     wrap.append(el("div", {class: "composer-done"},
-      text("这段对话已经结束。想试另一种说法，可以在任意一条发言上点「改写这条」或「从这里分支」。", "muted"),
+      text("这段对话已经结束。想换一种说法或让庭审从某个节点重来，可以在任意一条发言上点「改写这条」或「从此节点重审」。", "muted"),
       actions(button("＋ 新对话", openNewConversationDialog, "primary"),
         run.parent_id ? button("和原分支对比", async () => showComparison(await api(runUrl() + "/compare")), "secondary") : null)));
     return wrap;
@@ -1140,6 +1174,34 @@ function drawSidebar(aside) {
     body.append(
       el("section", {class: "case-side"}, el("h3", {}, "原告陈述"), text(docket.plaintiff || "", "speech")),
       el("section", {class: "case-side"}, el("h3", {}, "被告陈述"), text(docket.defendant || "", "speech")),
+      el("section", {class: "case-side law-search-panel"},
+        el("h3", {}, "法条检索"),
+        text("根据双方陈述检索本案相关法条、对方可能援引的规定和类案要旨。", "muted"),
+        button("检索本案相关法条", async () => {
+          const query = ((docket.plaintiff || "") + " " + (docket.defendant || "")).slice(0, 600) || docket.title;
+          const result = await post("/api/rag/search", {query, kind: docket.kind, top_k: 5, adversarial: true});
+          const blocks = [];
+          if (result.laws?.length) {
+            blocks.push(el("h4", {}, "可能适用的法条"));
+            result.laws.forEach(law => blocks.push(el("div", {class: "law-result"},
+              el("strong", {}, law.title + (law.number ? " · " + law.number : "")),
+              text(law.summary || "", "muted"))));
+          }
+          if (result.counter_laws?.length) {
+            blocks.push(el("h4", {}, "对方可能援引"));
+            result.counter_laws.forEach(law => blocks.push(el("div", {class: "law-result"},
+              el("strong", {}, law.title + (law.number ? " · " + law.number : "")),
+              text(law.counter_reason || law.summary || "", "muted"))));
+          }
+          if (result.cases?.length) {
+            blocks.push(el("h4", {}, "类案要旨"));
+            result.cases.forEach(item => blocks.push(el("div", {class: "law-result"},
+              el("strong", {}, item.title), text(item.rule || "", "muted"))));
+          }
+          body.querySelector(".law-results").replaceChildren(...(blocks.length ? blocks :
+            [text("没有检索到符合条件的法条，请补充陈述后再试。", "muted")]));
+        }, "secondary"),
+        el("div", {class: "law-results"})),
       button("编辑案件信息", () => showCaseForm(state.case), "secondary"),
       el("section", {class: "ack-slot"},
         button("检查疑似自认", async () => {
@@ -1334,7 +1396,7 @@ async function branchFromEvent(run, event, node) {
   await refreshCase();
   state.automation = null;
   renderRun(child);
-  showNotice("已从这条发言创建新分支，继续在新对话里演绎。");
+  showNotice("已从这条发言创建一段新对话，从该节点重新庭审。");
   if (child.next && !child.result && !child.waiting) await playHearing(child, true);
 }
 async function playHearing(run, untilHuman = true) {

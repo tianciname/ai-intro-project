@@ -1,7 +1,9 @@
 """Private cases and versioned evidence."""
 import os
 import json
+import mimetypes
 import secrets
+import shutil
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
@@ -74,9 +76,49 @@ def list_cases(user=Depends(current_user)):
         """, (user["id"],)).fetchall()
 
 
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _provision_practice_materials(db, case_id, item):
+    """将练习案卷声明的公开演示附件复制到该案卷，供预览、OCR 与代码分析使用。"""
+    mapping = item.get("attachments") or {}
+    if not mapping:
+        return
+    manifest = json.loads((ROOT / "data/practice_manifest.json").read_text(encoding="utf-8"))
+    existing = {row["evidence_code"] for row in db.execute(
+        "SELECT evidence_code FROM court_materials WHERE case_id=%s AND version>0 AND evidence_code IS NOT NULL",
+        (case_id,)).fetchall()}
+    target_dir = attachments()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for code, asset_ids in mapping.items():
+        if code in existing:
+            continue
+        asset = next((manifest[asset_id] for asset_id in asset_ids if asset_id in manifest), None)
+        if not asset:
+            continue
+        relative = asset["path"].removeprefix("/static/")
+        source = ROOT / "web" / relative
+        if not source.is_file():
+            continue
+        material_id = uuid4().hex
+        target = target_dir / material_id
+        media_type = asset.get("media_type") or mimetypes.guess_type(source.name)[0] or "application/octet-stream"
+        filename = asset.get("filename") or source.name
+        shutil.copyfile(source, target)
+        try:
+            db.execute("""
+                INSERT INTO court_materials (id,case_id,filename,media_type,version,evidence_code)
+                VALUES (%s,%s,%s,%s,1,%s)
+            """, (material_id, case_id, filename, media_type, code))
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+
+
 @router.get("/practice")
 def practice_library(user=Depends(current_user)):
-    return [{key: item[key] for key in ("key", "label", "question", "summary", "seat")}
+    keys = ("key", "label", "question", "summary", "seat", "featured", "features")
+    return [{key: item.get(key) for key in keys if key in ("key", "label", "question", "summary", "seat") or item.get(key)}
             for item in PRACTICE_CASES.values()]
 
 
@@ -91,12 +133,14 @@ def create_practice(practice_key: str, user=Depends(current_user)):
             SELECT id FROM court_cases WHERE owner_id=%s AND practice_key=%s ORDER BY updated_at DESC LIMIT 1
         """, (user["id"], practice_key)).fetchone()
         if row:
+            _provision_practice_materials(db, row["id"], item)
             return row
         case_id = uuid4().hex
         docket = validate_docket(item["docket"]).model_dump(mode="json")
         db.execute("""
             INSERT INTO court_cases (id,owner_id,seat,docket,practice_key) VALUES (%s,%s,%s,%s,%s)
         """, (case_id, user["id"], item["seat"], Jsonb(docket), practice_key))
+        _provision_practice_materials(db, case_id, item)
     return {"id": case_id}
 
 
