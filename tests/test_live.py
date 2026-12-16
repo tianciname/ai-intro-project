@@ -265,6 +265,35 @@ class ModelIntegration(unittest.TestCase):
         finally:
             close(state["id"])
 
+    def test_invalid_citation_is_repaired_once_with_scope_feedback(self):
+        step = schedule(1)[0]
+        report = simulate(EXAMPLES[0])
+        bad = {"speech": "参见 E99，请求不成立。", "topic": "agreement", "refs": [], "laws": [], "reply": None}
+        good = {"speech": "请双方围绕借款合意举证。", "topic": "agreement", "refs": [], "laws": [], "reply": None}
+        calls = []
+
+        def fake(provider, system, body):
+            calls.append(body)
+            return bad if len(calls) == 1 else good
+
+        with patch("court.provider.chat", side_effect=fake):
+            event = generate(Provider(model="test"), step, EXAMPLES[0], [], report)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("E99", calls[1]["上次输出校验未通过"])
+        self.assertIn("E01", calls[1]["上次输出校验未通过"])
+        self.assertEqual(event["content"], good["speech"])
+
+        calls.clear()
+
+        def always_bad(provider, system, body):
+            calls.append(body)
+            return bad
+
+        with patch("court.provider.chat", side_effect=always_bad):
+            with self.assertRaises(ProviderError):
+                generate(Provider(model="test"), step, EXAMPLES[0], [], report)
+        self.assertEqual(len(calls), 2)
+
     def test_endpoint_validation(self):
         for address in ["http://example.com/v1", "https://user:secret@example.org/v1",
                         "https://10.0.1.3/", "http://localhost:123/v1?id=secret", "file:///a"]:

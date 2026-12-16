@@ -499,6 +499,72 @@ def _notify(progress, **update):
         pass
 
 
+def _turn_event(raw, ctx, history, require_verdict, reasoning, code_steps):
+    """把模型返回的 JSON 校验并整理成一条可入卷的发言。"""
+    required = {"topic", "speech", "refs", "laws", "reply"}
+    # 多出的键（模型偶尔附加解释字段）忽略即可，缺少必需键才视为结构错误。
+    if not isinstance(raw, dict):
+        raise ProviderError("模型发言结构不正确（不是 JSON 对象）。请重试本轮。")
+    missing = sorted(required - raw.keys())
+    if missing:
+        raise ProviderError(f"模型发言结构不正确（缺少：{'、'.join(missing)}）。请重试本轮。")
+    content = raw.get("speech")
+    if not isinstance(content, str) or not content.strip() or len(content) > 1600:
+        raise ProviderError("模型缺少有效的发言正文。")
+    # 模型偶尔把回应序号写进正文开头，序号已单列，正文里去掉。
+    content = re.sub(r"^\s*#\s*\d+\s*[，,。:：]?\s*", "", content)
+    content = plain_outcomes(content)
+    if re.search(r"第\s*[一二三四五六七八九十百千万零〇两0-9]+\s*条(?!发言)|<think>|https?://", content, re.I):
+        raise ProviderError("模型未遵守引文格式，已阻止该发言。请重试。")
+    valid_refs = {item["编号"] for item in ctx["材料"]}
+    topics = ctx["争点"]
+    topic = topic_key(raw.get("topic"), topics)
+    reply = raw.get("reply")
+    if not topic:
+        raise ProviderError("模型没有选择本案允许的争点，请重试。")
+    if reply is not None and (type(reply) is not int or not 1 <= reply <= len(history)):
+        raise ProviderError("模型回应了不存在的发言，已拦截。")
+    event = dict(content=content.strip(), topic=topic, reply=reply,
+                 points=[plain_outcomes(item) for item in clean_points(raw.get("points"), content)])
+    basis = raw.get("basis", "")
+    if isinstance(basis, str) and basis.strip() and len(basis) <= 600:
+        event["analysis_summary"] = basis.strip()
+    if reasoning:
+        # 模型返回的思考链（如 DeepSeek reasoning_content）只用于界面展示，不回灌历史上下文。
+        event["thinking"] = reasoning[:2000]
+    for field, label, valid, pattern in [
+            ("refs", "证据", valid_refs, r"E\d+(?!\d)"),
+            ("laws", "法条", set(ctx["条文"]), r"(?:[ACPZL]\d+|E93)(?!\d)")]:
+        values = raw.get(field, [])
+        if not isinstance(values, list) or any(not isinstance(v, str) for v in values):
+            raise ProviderError("引用结构有误，请重试。")
+        found = re.findall(pattern, content)
+        if field == "refs":
+            found = [x for x in found if x != "E93"]
+        combined = list(dict.fromkeys(values + found))
+        invalid = sorted(set(combined) - valid)
+        if invalid:
+            raise ProviderError(f"模型引用了案卷外的{label}（{'、'.join(invalid[:8])}），已拦截。可重试。")
+        event[field] = combined
+    if require_verdict:
+        event["verdict"] = validate_verdict(raw.get("verdict"), valid_refs, set(ctx["条文"]))
+    if code_steps:
+        event["code_steps"] = code_steps
+    return event
+
+
+def _repair_note(message, ctx):
+    """构造一次带明确允许范围的纠正提示，避免盲目重试重复同一错误引用。"""
+    refs = "、".join(item["编号"] for item in ctx.get("材料") or [])
+    laws = "、".join(ctx.get("条文") or {})
+    topics = "、".join(ctx.get("争点") or {})
+    return ("上一次输出未通过程序校验：" + message +
+            " 请重新输出完整 JSON，必须包含 topic、speech、refs、laws、reply 五个字段；"
+            f"topic 只能取：{topics or '无'}；refs 与 speech 只能出现这些证据编号：{refs or '无'}；"
+            f"laws 与 speech 只能出现这些法条代码：{laws or '无'}；"
+            "不要在正文写具体条文序号、案卷外编号或网址。")
+
+
 def generate(provider, step, case, history, report, *, require_verdict=False, rag_bundle=None,
              summaries=None, web_results=None, allow_code_network=False, cancel_event=None,
              progress=None, audit_context=None):
@@ -506,32 +572,51 @@ def generate(provider, step, case, history, report, *, require_verdict=False, ra
                            web_results=web_results)
     code_steps, code_records = [], []
     code_started = time.monotonic()
-    raw = None
+    repair_note = None
+    repaired = False
     for attempt in range(MAX_CODE_ROUNDS + 1):
         if cancel_event is not None and cancel_event.is_set():
             raise TurnCancelled("本轮推进已取消。")
-        ctx = {
-            **base_ctx,
-            "代码工具策略": {
-                "联网": "允许" if allow_code_network else "禁止",
-                "单次超时秒": CODE_TIMEOUT,
-                "单轮总预算秒": CODE_TOTAL_SECONDS,
-                "说明": "默认禁止联网；联网尝试会被拦截并记入执行结果。",
-            },
-        }
-        if code_records:
-            ctx["代码执行记录"] = code_records
-        _notify(progress, stage="model_call" if not code_records else "model_after_code",
-                message=("正在请求模型生成发言" if not code_records
-                         else "已获得代码执行结果，模型正在整理发言"),
-                attempt=attempt + 1, code_round=len(code_steps))
-        reset_reasoning()
-        raw = chat(provider, system_prompt(step["role"], step["action"], verdict=require_verdict), ctx)
-        if cancel_event is not None and cancel_event.is_set():
-            raise TurnCancelled("本轮推进已取消。")
-        request = python_request(raw)
-        if request is None:
-            break
+        while True:
+            ctx = {
+                **base_ctx,
+                "代码工具策略": {
+                    "联网": "允许" if allow_code_network else "禁止",
+                    "单次超时秒": CODE_TIMEOUT,
+                    "单轮总预算秒": CODE_TOTAL_SECONDS,
+                    "说明": "默认禁止联网；联网尝试会被拦截并记入执行结果。",
+                },
+            }
+            if code_records:
+                ctx["代码执行记录"] = code_records
+            if repair_note:
+                ctx["上次输出校验未通过"] = repair_note
+            if repair_note:
+                message = "上次发言未通过校验，正在带纠正提示重新生成"
+            elif not code_records:
+                message = "正在请求模型生成发言"
+            else:
+                message = "已获得代码执行结果，模型正在整理发言"
+            _notify(progress, stage="model_call" if not code_records else "model_after_code",
+                    message=message, attempt=attempt + 1 + (1 if repair_note else 0),
+                    code_round=len(code_steps))
+            reset_reasoning()
+            raw = chat(provider, system_prompt(step["role"], step["action"], verdict=require_verdict), ctx)
+            if cancel_event is not None and cancel_event.is_set():
+                raise TurnCancelled("本轮推进已取消。")
+            request = python_request(raw)
+            if request is not None:
+                break
+            reasoning = last_reasoning()
+            _notify(progress, stage="validating", message="正在校验引用与发言格式", code_round=len(code_steps))
+            try:
+                return _turn_event(raw, ctx, history, require_verdict, reasoning, code_steps)
+            except ProviderError as exc:
+                # 对偶发的结构错误/引用越界自动带纠正提示重试一次；仍失败则交回上层让用户重试。
+                if repaired:
+                    raise
+                repaired = True
+                repair_note = _repair_note(str(exc), ctx)
         if attempt >= MAX_CODE_ROUNDS:
             raise ProviderError(f"模型连续请求执行代码超过上限（{MAX_CODE_ROUNDS} 次），请重试本轮。")
         remaining = CODE_TOTAL_SECONDS - (time.monotonic() - code_started)
@@ -566,50 +651,6 @@ def generate(provider, step, case, history, report, *, require_verdict=False, ra
             raise TurnCancelled("本轮推进已取消。")
         code_steps.append(code_trace_step(code, purpose, result, round_no, run_timeout))
         code_records.append(code_record(purpose, result, round_no))
-    reasoning = last_reasoning()
-    _notify(progress, stage="validating", message="正在校验引用与发言格式", code_round=len(code_steps))
-    required = {"topic", "speech", "refs", "laws", "reply"}
-    # 多出的键（模型偶尔附加解释字段）忽略即可，缺少必需键才视为结构错误。
-    if not isinstance(raw, dict) or not required <= raw.keys():
-        raise ProviderError("模型发言结构不正确。请重试本轮。")
-    content = raw.get("speech")
-    if not isinstance(content, str) or not content.strip() or len(content) > 1600:
-        raise ProviderError("模型缺少有效的发言正文。")
-    # 模型偶尔把回应序号写进正文开头，序号已单列，正文里去掉。
-    content = re.sub(r"^\s*#\s*\d+\s*[，,。:：]?\s*", "", content)
-    content = plain_outcomes(content)
-    if re.search(r"第\s*[一二三四五六七八九十百千万零〇两0-9]+\s*条(?!发言)|<think>|https?://", content, re.I):
-        raise ProviderError("模型未遵守引文格式，已阻止该发言。请重试。")
-    valid_refs = {item["编号"] for item in ctx["材料"]}
-    topics = ctx["争点"]
-    topic = topic_key(raw.get("topic"), topics)
-    reply = raw.get("reply")
-    if not topic:
-        raise ProviderError("模型没有选择本案允许的争点，请重试。")
-    if reply is not None and (type(reply) is not int or not 1 <= reply <= len(history)):
-        raise ProviderError("模型回应了不存在的发言，已拦截。")
-    event = dict(content=content.strip(), topic=topic, reply=reply,
-                 points=[plain_outcomes(item) for item in clean_points(raw.get("points"), content)])
-    basis = raw.get("basis", "")
-    if isinstance(basis, str) and basis.strip() and len(basis) <= 600:
-        event["analysis_summary"] = basis.strip()
-    if reasoning:
-        # 模型返回的思考链（如 DeepSeek reasoning_content）只用于界面展示，不回灌历史上下文。
-        event["thinking"] = reasoning[:2000]
-    for field, valid, pattern in [("refs",valid_refs,r"E\d+(?!\d)"),
-                                  ("laws",set(ctx["条文"]),r"(?:[ACPZL]\d+|E93)(?!\d)")]:
-        values = raw.get(field, [])
-        if not isinstance(values, list) or any(not isinstance(v,str) for v in values):
-            raise ProviderError("引用结构有误，请重试。")
-        found = re.findall(pattern, content)
-        if field == "refs":
-            found = [x for x in found if x != "E93"]
-        combined = list(dict.fromkeys(values + found))
-        if not set(combined) <= valid:
-            raise ProviderError("模型引用了案卷外的证据或法条，已拦截。可重试。")
-        event[field] = combined
-    if require_verdict:
-        event["verdict"] = validate_verdict(raw.get("verdict"), valid_refs, set(ctx["条文"]))
-    if code_steps:
-        event["code_steps"] = code_steps
-    return event
+        repair_note = None
+        repaired = False
+    raise ProviderError("模型发言生成失败，请重试本轮。")

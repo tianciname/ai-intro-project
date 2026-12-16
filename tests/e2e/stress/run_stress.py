@@ -120,14 +120,22 @@ def main():
     while not run.get("result") and steps < max_steps and time.time() - started < max_seconds:
         steps += 1
         step_started = time.time()
-        s, nxt = c.req("POST", path + "/advance", {"revision": run["revision"], "auto_play": True})
-        elapsed = round(time.time() - step_started, 2)
-        if s != 200:
-            log(f"step {steps} FAILED http={s} {str(nxt)[:500]}")
+        nxt = None
+        for attempt in range(1, 4):
+            s, nxt = c.req("POST", path + "/advance", {"revision": run["revision"], "auto_play": True})
+            if s == 200:
+                break
+            detail = nxt.get("detail") if isinstance(nxt, dict) else str(nxt)
+            log(f"step {steps} attempt {attempt} FAILED http={s} {str(detail)[:240]}")
+            # 服务端已自动纠正一次；若仍偶发可重试的校验拦截，再做有限次人工重试。
+            if s == 502 and any(k in str(detail) for k in ("可重试", "已拦截", "未遵守", "结构不正确", "缺少有效")) and attempt < 3:
+                time.sleep(1)
+                continue
             OUT.write_text(json.dumps({"case_id": case_id, "run_id": run_id, "error": nxt,
                                        "steps": steps, "timeline": timeline}, ensure_ascii=False, indent=2),
                            encoding="utf-8")
             raise SystemExit(1)
+        elapsed = round(time.time() - step_started, 2)
         run = nxt
         events = run.get("events") or []
         new_events = events[last_event_count:]
