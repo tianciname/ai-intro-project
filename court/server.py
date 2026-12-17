@@ -5,6 +5,7 @@ import subprocess
 from contextlib import asynccontextmanager
 from threading import Event, Thread
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field
 from dotenv import load_dotenv
@@ -71,7 +72,14 @@ PUBLIC = {c["id"]: c for c in load_data("casebook.json") + load_data("public_cas
 async def local(request: Request, call_next):
     if request.method in {"POST", "PUT", "DELETE"}:
         origin = request.headers.get("origin")
-        if (origin and origin != str(request.base_url).rstrip("/")) or request.headers.get("x-court") != "1":
+        host = request.headers.get("host", "").strip().lower()
+        # 内网穿透/反向代理会终止 TLS，Origin 的协议可能是 https 而后端看到 http；
+        # 只比较主机（含端口）是否与 Host 一致，跨站 Origin 仍会被拒绝。
+        if origin:
+            origin_host = urlsplit(origin).netloc.strip().lower()
+            if not host or origin_host != host:
+                return JSONResponse({"detail": "仅接受本地工作台发起的请求。"}, status_code=403)
+        if request.headers.get("x-court") != "1":
             return JSONResponse({"detail": "仅接受本地工作台发起的请求。"}, status_code=403)
         length = request.headers.get("content-length", "")
         limit = ocr.MAX_BYTES if request.url.path == "/api/ocr" else 1_500_000
