@@ -1,9 +1,8 @@
 "use strict";
 let provider=null, live=null, paused=false, useAI=false, processing=false, liveError="", beforeLive=null;
 const active=()=>!!live && !live.result;
-const seatNames={p_lawyer:"原告律师",d_lawyer:"被告律师",p:"原告",d:"被告",court:"法院复核",hotseat:"多席位热座"};
-const hotSeatRoles=["p","d","p_lawyer","d_lawyer"];
-let seat="p_lawyer",hotSeats=new Set(["p_lawyer","d_lawyer"]),rounds=2,useRAG=true,useEarlyStop=true,editText="",selectedTopic="",selectedRefs=new Set(),replyTo=0;
+const seatNames={p_lawyer:"原告律师",d_lawyer:"被告律师",p:"原告",d:"被告",court:"法院复核"};
+let seat="p_lawyer",rounds=2,editText="",selectedTopic="",selectedRefs=new Set(),replyTo=0;
 const modelName=()=>`<i class="pulse ${provider?"on":""}"></i>${provider?h(provider.model):"本地规则"} ${icon("down",14)}`;
 const presets={deepseek:["https://api.deepseek.com",""],openai:["https://api.openai.com/v1",""],local:["http://127.0.0.1:11434/v1",""],custom:["",""]};
 function renderMode(){
@@ -88,11 +87,8 @@ function drawSeat(){
   if(!active()){
     el.innerHTML=`<div class="seatReady"><div class="seatInfo"><label>我的席位<select id="seat" aria-label="我的席位">${selectOpts(seatNames,seat)}</select></label>
       <label>辩论轮数<select id="rounds" aria-label="辩论轮数">${selectOpts({"1":"1 轮","2":"2 轮","3":"3 轮","4":"4 轮"},String(rounds))}</select></label>
-      <label>RAG 检索<select id="useRag" aria-label="RAG 检索">${selectOpts({"1":"开启","0":"关闭"},useRAG?"1":"0")}</select></label>
-      <label>博弈收敛<select id="useEarlyStop" aria-label="博弈收敛">${selectOpts({"1":"自动早停","0":"跑满轮数"},useEarlyStop?"1":"0")}</select></label>
       <span class="seatTip">${result?.live?"本轮已归档":result?"当前为本地预演":"等待案卷"}</span></div>
-      ${btn("begin",result?.live?"再次开庭":"进入庭审","arrow","btn primary enter")}</div>
-      ${seat==="hotseat"?`<div class="hotseatBar"><small>本机轮流接管席位：</small>${hotSeatRoles.map(r=>`<label><input type="checkbox" name="hotseat" value="${r}" ${hotSeats.has(r)?"checked":""}>${seatNames[r]}</label>`).join("")}</div>`:""}`;
+      ${btn("begin",result?.live?"再次开庭":"进入庭审","arrow","btn primary enter")}</div>`;
     return;
   }
   const now=live.next;
@@ -100,9 +96,7 @@ function drawSeat(){
     const links=live.events.filter(e=>!["clerk"].includes(e.role));
     const options={"0":"回应上一条",...Object.fromEntries(links.map(e=>[String(e.seq),"#"+e.seq+" "+C.roles[e.role]]))};
     const topics={"":"选择争点",...Object.fromEntries(result.findings.map(f=>[f.key,f.title]))};
-    const curSeat=live.active_seat||live.seat;
-    const isHot=(live.seats||[]).length>1;
-    el.innerHTML=`<div class="composer"><div class="row"><strong>${seatNames[curSeat]} · 轮到你发言${isHot?` <span class="hotBadge">热座接管</span>`:""}</strong>${btn("end","退出本轮","","textButton")}</div>
+    el.innerHTML=`<div class="composer"><div class="row"><strong>${seatNames[live.seat]} · 轮到你发言</strong>${btn("end","退出本轮","","textButton")}</div>
     <p class="sub">${h(now.instruction)}</p>
     <textarea id="speech" aria-label="我的发言" maxlength="3000" placeholder="直接陈述或反驳对方。按 Ctrl + Enter 发送。">${h(editText)}</textarea>
     <div class="composeRefs">${draft.evidence.map(e=>btn("cite",e.id,"",selectedRefs.has(e.id)?"chip selected":"chip",e.id)).join("")}
@@ -123,29 +117,7 @@ function consent(){
   return confirm("本轮将使用 "+provider.model+"（"+host+"）。每次请求会发送双方陈述、材料摘录、相关法条、发言历史及对应角色背景和代理意见，可能产生费用。已确认脱敏并允许发送？");
 }
 async function begin(){
-  if(busy||active())return;
-  if(processing)return toast("正在等待上一次请求结束，请稍候。");
-  const c=clone(draft);
-  const isHot=seat==="hotseat";
-  const seatsArr=isHot?[...hotSeats]:[];
-  if((seat==="p"||hotSeats.has("p")&&isHot)&&!c.plaintiff.trim())c.plaintiff="原告将在本人席位陈述。";
-  if((seat==="d"||hotSeats.has("d")&&isHot)&&!c.defendant.trim())c.defendant="被告将在本人席位陈述。";
-  if(!c.plaintiff.trim()||!c.defendant.trim()){editFile();return}
-  if(result?.live&&!confirm("再次开庭会替换本轮庭审记录。请先导出需要保留的报告。继续吗？"))return;
-  if(provider&&!consent())return;
-  busy=true;stop();
-  try{
-    const baseline=await api("hearing",{...c,use_model:false});
-    const payload={docket:c,seat:isHot?(seatsArr[0]||"p_lawyer"):seat,seats:seatsArr,rounds,rag:useRAG,early_stop:useEarlyStop,case_id:caseMeta?.id||""};
-    const room=await api("live",payload);
-    beforeLive={draft:clone(draft),snapshot,result,previous,replayCase,view};
-    live=room;useAI=!!provider;liveError="";paused=false;replayCase=null;previous=null;pendingEvidence=[];
-    selectedTopic="";selectedRefs.clear();editText="";replyTo=0;
-    result={...baseline,events:room.events};snapshot=clone(room.docket);draft=clone(snapshot);view="record";focus="";
-    perspective=isHot?"court":(seat==="p"||seat==="d"?"party":seat);
-    render();
-  }finally{busy=false}
-  await pump();
+  window.location.assign("/");
 }
 function acceptState(state){
   live=state;draft=clone(state.docket);snapshot=clone(draft);focus="";cursor=state.events.length;
@@ -202,14 +174,7 @@ document.addEventListener("input",e=>{if(e.target.id==="speech")editText=e.targe
 document.addEventListener("keydown",e=>{if(e.target.id==="speech"&&e.key==="Enter"&&(e.ctrlKey||e.metaKey))submitTurn()});
 document.addEventListener("change",({target:t})=>{
   if(t.id==="rounds")rounds=Number(t.value);
-  if(t.id==="useRag")useRAG=t.value==="1";
-  if(t.id==="useEarlyStop")useEarlyStop=t.value==="1";
-  if(t.id==="seat"){seat=t.value;drawSeat()}
-  if(t.name==="hotseat"){
-    if(t.checked)hotSeats.add(t.value);
-    else if(hotSeats.size>1)hotSeats.delete(t.value);
-    else{t.checked=true;toast("热座模式至少保留 1 个真人席位。")}
-  }
+  if(t.id==="seat")seat=t.value;
   if(t.id==="sTopic")selectedTopic=t.value;
   if(t.id==="replyTo")replyTo=Number(t.value);
 });

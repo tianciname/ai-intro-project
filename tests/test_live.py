@@ -10,8 +10,11 @@ from unittest.mock import patch
 from PIL import Image
 from fastapi import HTTPException
 
-from court.live import Move, Room, Start, schedule, advance, close, start, test_provider as check_provider
-from court.provider import Provider, ProviderError, context_for, endpoint
+from court.live import (Move, Room, Start, schedule, advance, close, start, local_turn, split_points,
+                        test_provider as check_provider)
+from court.provider import plain_outcomes
+from court.provider import Provider, ProviderError, context_for, endpoint, generate
+from court.provider import summarize_stages, validate_verdict
 from court.schemas import Docket, Evidence
 from court.server import EXAMPLES, PUBLIC, ROOT, configuration
 from court.hearing import simulate
@@ -33,7 +36,8 @@ class Interactive(unittest.TestCase):
                     else:
                         room.advance(Move(revision=room.index))
                 r = room.final
-                self.assertEqual(0 if seat == "court" else 2, sum(e["origin"] == "human" for e in room.events))
+                self.assertEqual(0 if seat == "court" else 2 if seat.endswith("lawyer") else 5,
+                                 sum(e["origin"] == "human" for e in room.events))
                 self.assertEqual(r["closing"], room.events[-2]["content"])
                 self.assertEqual(r["events"], room.events)
                 self.assertEqual(0, r["model_moves"])
@@ -63,6 +67,45 @@ class Interactive(unittest.TestCase):
         self.assertEqual(room.case.plaintiff, correct.speech)
         with self.assertRaises(HTTPException):
             room.advance(correct)
+
+    def test_supplement_answers_pending_request(self):
+        self.assertEqual(split_points("1. 我收到80万元\n2. 但这不是借款。"),
+                         ["我收到80万元", "但这不是借款。"])
+        self.assertEqual(plain_outcomes("返还本金：undetermined。"),
+                         "返还本金：暂无法判断。")
+        self.assertEqual(plain_outcomes("结果为undetermined"), "结果为暂无法判断")
+        case = EXAMPLES[0]
+        step = next(item for item in schedule(1) if item["action"] == "supplement")
+        history = [{"role": "d", "content": "我申请补充提交80万元的会计凭证，庭后提供。",
+                    "procedural": False, "seq": 7}]
+        turn = local_turn(case, step, history, simulate(case))
+        self.assertIn("会计凭证", turn["content"])
+        self.assertIn("准许", turn["content"])
+        self.assertIn("三日", turn["content"])
+        self.assertGreaterEqual(len(turn["points"]), 3)
+
+    def test_stage_summary_and_element_review(self):
+        event = lambda seq, role, phase, content: {
+            "seq": seq, "role": role, "phase": phase, "content": content,
+            "refs": ["E01"], "procedural": False, "origin": "model"}
+        summaries = summarize_stages(None, [
+            ("investigation", "法庭调查", [
+                event(3, "p_lawyer", "法庭调查", "转账记录显示 80 万元到账，被告否认借款合意。")]),
+            ("debate", "法庭辩论", [
+                event(10, "d_lawyer", "第 1 轮辩论", "备注是原告单方填写，不能证明双方达成借款合意。")]),
+        ])
+        self.assertEqual(summaries["investigation"]["source"], "rules")
+        self.assertIn("80 万元", summaries["investigation"]["summary"])
+        verdict = validate_verdict([{
+            "claim": "归还借款本金", "outcome": "not_supported",
+            "reason": "原告未能证明借款合意。", "refs": ["E01"], "laws": [],
+            "elements": [
+                {"name": "借款合意", "status": "unsatisfied", "evidence": [], "note": "被告否认。"},
+                {"name": "款项交付", "status": "satisfied", "evidence": ["E01"], "note": "转账记录。"},
+            ],
+        }], {"E01"}, set())
+        self.assertEqual(verdict[0]["elements"][0]["status"], "unsatisfied")
+        self.assertEqual(verdict[0]["elements"][1]["evidence"], ["E01"])
 
     def test_material_can_change_review_and_link_to_statement(self):
         case = EXAMPLES[0].model_copy(update={"evidence":[]})
@@ -172,34 +215,84 @@ class ModelIntegration(unittest.TestCase):
                     room.advance(Move(revision=room.index, provider=provider))
                 room.advance(Move(revision=room.index, speech="原告律师第一次当庭回应", refs=["E01"]))
                 next_auto(room, provider)
-                self.assertEqual(log[4][2]["已发表"][-1]["content"], "原告律师第一次当庭回应")
+                self.assertTrue(any("已发表" in item[2] and item[2]["已发表"]
+                                    and item[2]["已发表"][-1]["content"] == "原告律师第一次当庭回应"
+                                    for item in log))
                 room.advance(Move(revision=room.index, speech="原告律师第二次当庭回应", topic="agreement"))
                 next_auto(room, provider)
-                self.assertEqual(log[-1][2]["已发表"][-1]["content"], "原告律师第二次当庭回应")
+                self.assertTrue(any("已发表" in item[2] and item[2]["已发表"]
+                                    and item[2]["已发表"][-1]["content"] == "原告律师第二次当庭回应"
+                                    for item in log))
                 self.assertIn("证据复核摘要", log[-1][2])
-                self.assertEqual(room.final["model_moves"], 9)
-                self.assertEqual(len(log), 10)
+                self.assertEqual(room.final["model_moves"], 16)
+                # 18 次正常请求 + 摘要请求遇到非 JSON 响应后同参数重试 1 次。
+                self.assertEqual(len(log), 19)
+                self.assertEqual(room.view()["summaries"]["investigation"]["source"], "rules")
+                self.assertTrue(room.view()["summaries"]["debate"]["summary"])
                 self.assertNotIn("temporary-dummy-key", repr(room))
                 self.assertEqual(room.events[1]["origin"], "model")
             finally:
                 server.shutdown()
                 t.join(3)
 
+    def test_topic_is_restored_when_the_model_repeats_the_question(self):
+        # 真实调用里模型偶尔会回抄争点问句或给编号加引号，按唯一匹配还原。
+        report = simulate(EXAMPLES[0])
+        finding = report["findings"][0]
+        reply = {"speech": "先核对借款合意与交付。", "topic": "“" + finding["question"] + "”",
+                 "refs": [], "laws": [], "reply": None}
+        with patch("court.provider.chat", return_value=reply):
+            event = generate(Provider(model="test"), schedule(1)[0], EXAMPLES[0], [], report)
+        self.assertEqual(event["topic"], finding["key"])
+
     def test_invalid_replies_do_not_advance_and_can_resume_offline(self):
         state = start(Start(docket=EXAMPLES[0], seat="court", rounds=1))
         response = dict(speech="请核对借款。", topic="agreement", refs=[], laws=[], reply=None)
         try:
-            for change in ({"speech":"参见 E99"}, {"refs":["E99"]}, {"laws":["C999"]}, {"speech":"第八十八条"},
-                           {"topic":"creation"}, {"reply":99}, {"speech":"<think>todo</think>"}, {"role":"clerk"}):
+            for change in ({"speech":"参见 E99"}, {"refs":["E99"]}, {"laws":["C999"]},
+                           {"topic":"creation"}, {"reply":99}, {"speech":"<think>todo</think>"}, {"speech":""}):
                 with patch("court.provider.chat", return_value=response | change):
                     with self.assertRaises(HTTPException) as err:
                         advance(state["id"], Move(revision=0, provider=Provider(model="test")))
                     self.assertEqual(err.exception.status_code, 502)
-            data = advance(state["id"], Move(revision=0))
-            self.assertEqual(data["revision"], 1)
+            # 多出的键只是模型附带的解释字段，忽略即可，不因此中断庭审。
+            with patch("court.provider.chat", return_value=response | {"note": "补充说明"}):
+                extra = advance(state["id"], Move(revision=0, provider=Provider(model="test")))
+            self.assertEqual(extra["events"][-1]["origin"], "model")
+            data = advance(state["id"], Move(revision=extra["revision"]))
+            self.assertEqual(data["revision"], 2)
             self.assertEqual(data["events"][-1]["origin"], "local")
         finally:
             close(state["id"])
+
+    def test_invalid_citation_is_repaired_once_with_scope_feedback(self):
+        step = schedule(1)[0]
+        report = simulate(EXAMPLES[0])
+        bad = {"speech": "参见 E99，请求不成立。", "topic": "agreement", "refs": [], "laws": [], "reply": None}
+        good = {"speech": "请双方围绕借款合意举证。", "topic": "agreement", "refs": [], "laws": [], "reply": None}
+        calls = []
+
+        def fake(provider, system, body):
+            calls.append(body)
+            return bad if len(calls) == 1 else good
+
+        with patch("court.provider.chat", side_effect=fake):
+            event = generate(Provider(model="test"), step, EXAMPLES[0], [], report)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("E99", calls[1]["上次输出校验未通过"])
+        self.assertIn("E01", calls[1]["上次输出校验未通过"])
+        self.assertEqual(event["content"], good["speech"])
+
+        calls.clear()
+
+        def always_bad(provider, system, body):
+            calls.append(body)
+            return bad
+
+        with patch("court.provider.chat", side_effect=always_bad):
+            with self.assertRaises(ProviderError):
+                generate(Provider(model="test"), step, EXAMPLES[0], [], report)
+        self.assertEqual(len(calls), 2)
 
     def test_endpoint_validation(self):
         for address in ["http://example.com/v1", "https://user:secret@example.org/v1",

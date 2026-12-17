@@ -6,3 +6,5 @@ private/
 .pytest_cache/
 .venv/
 *.log
+.hearing-data/
+.deepseek-key

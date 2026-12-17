@@ -1,0 +1,66 @@
+{
+  "FC01": {
+    "path": "/static/exhibits/fullcase-loan-contract.pdf",
+    "origin": "本机合成的教学演示素材（不对应真实案件）",
+    "location": "借款合同第 1 页",
+    "filename": "借款合同（演示版）.pdf",
+    "media_type": "application/pdf",
+    "size": 124042
+  },
+  "FC02": {
+    "path": "/static/exhibits/fullcase-iou.jpg",
+    "origin": "本机合成的教学演示素材（不对应真实案件）",
+    "location": "借条原件照片",
+    "filename": "借条.jpg",
+    "media_type": "image/jpeg",
+    "size": 137982
+  },
+  "FC03": {
+    "path": "/static/exhibits/fullcase-transfer-receipt.jpg",
+    "origin": "本机合成的教学演示素材（不对应真实案件）",
+    "location": "银行回单与转账汇总截图",
+    "filename": "银行转账回单.jpg",
+    "media_type": "image/jpeg",
+    "size": 168273
+  },
+  "FC04": {
+    "path": "/static/exhibits/fullcase-bank-statement.csv",
+    "origin": "本机合成的教学演示素材（不对应真实案件）",
+    "location": "银行流水导出明细（7 行）",
+    "filename": "银行流水明细.csv",
+    "media_type": "text/csv",
+    "size": 564
+  },
+  "FC05": {
+    "path": "/static/exhibits/fullcase-wechat.jpg",
+    "origin": "本机合成的教学演示素材（不对应真实案件）",
+    "location": "2024-12-20 聊天记录截图",
+    "filename": "微信催款记录.jpg",
+    "media_type": "image/jpeg",
+    "size": 161871
+  },
+  "FC06": {
+    "path": "/static/exhibits/fullcase-collection-call.wav",
+    "origin": "本机合成的教学演示素材（不对应真实案件）",
+    "location": "原告与被告催款通话录音",
+    "filename": "催款电话录音.wav",
+    "media_type": "audio/wav",
+    "size": 1647272
+  },
+  "FC07": {
+    "path": "/static/exhibits/fullcase-cash-receipt.jpg",
+    "origin": "本机合成的教学演示素材（不对应真实案件）",
+    "location": "被告提交的现金还款收条照片",
+    "filename": "现金还款收条.jpg",
+    "media_type": "image/jpeg",
+    "size": 126432
+  },
+  "FC08": {
+    "path": "/static/exhibits/fullcase-reconciliation.txt",
+    "origin": "本机合成的教学演示素材（不对应真实案件）",
+    "location": "原告方对账说明文本",
+    "filename": "对账说明.txt",
+    "media_type": "text/plain",
+    "size": 1023
+  }
+}

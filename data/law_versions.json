@@ -1,0 +1,21 @@
+{
+  "著作权法": [
+    {"version": "2020 年修正", "from": "2021-06-01", "to": null, "url": "https://wb.flk.npc.gov.cn/flfg/PDF/3d00c03d87cf4863878081a3e1b54638.pdf"},
+    {"version": "2010 年修正", "from": "2010-04-01", "to": "2021-06-01"}
+  ],
+  "民法典": [
+    {"version": "2021-01-01 施行", "from": "2021-01-01", "to": null}
+  ],
+  "民诉法解释": [
+    {"version": "2022 年修正", "from": "2022-04-10", "to": null, "url": "https://www.court.gov.cn/fabu/xiangqing/353651.html"},
+    {"version": "2015 年公布", "from": "2015-02-04", "to": "2022-04-10"}
+  ],
+  "民事诉讼证据规定": [
+    {"version": "2019 年修正", "from": "2020-05-01", "to": null, "url": "https://www.court.gov.cn/zixun/xiangqing/212721.html"},
+    {"version": "2002 年施行", "from": "2002-04-01", "to": "2020-05-01"}
+  ],
+  "民间借贷司法解释": [
+    {"version": "2020 年第二次修正", "from": "2021-01-01", "to": null, "url": "https://cicc.court.gov.cn/html/1/380/385/12844.html"},
+    {"version": "2015 年公布", "from": "2015-09-01", "to": "2021-01-01"}
+  ]
+}

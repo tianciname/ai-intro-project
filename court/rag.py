@@ -200,12 +200,26 @@ class BM25Index:
         return scored[:top_k]
 
 
+def _cosines(query: list[float], vectors: list[list[float]]) -> list[float]:
+    q_norm = math.sqrt(math.fsum(value * value for value in query))
+    if not q_norm:
+        return [0.0] * len(vectors)
+    out = []
+    for vector in vectors:
+        if len(vector) != len(query):
+            out.append(0.0)
+            continue
+        norm = math.sqrt(math.fsum(value * value for value in vector))
+        out.append(math.fsum(a * b for a, b in zip(query, vector)) / (norm * q_norm) if norm else 0.0)
+    return out
+
+
 class HybridIndex:
     """BM25 + 可选 Dense 向量（numpy 余弦相似度）+ RRF 倒数排名融合。"""
 
     def __init__(self, embed_fn: Callable[[list[str]], list[list[float]]] | None = None):
         self.bm25 = BM25Index()
-        self.embed_fn = embed_fn if np is not None else None
+        self.embed_fn = embed_fn
         self._vecs: list[list[float]] = []
 
     @property
@@ -232,18 +246,27 @@ class HybridIndex:
         top_k: int,
         predicate: Callable[[Document], bool] | None = None,
     ) -> list[Hit]:
-        if self.embed_fn is None or np is None or len(self._vecs) != len(self.bm25.docs) or not self._vecs:
+        if self.embed_fn is None or len(self._vecs) != len(self.bm25.docs) or not self._vecs:
             return []
         try:
-            q_vec = np.asarray(self.embed_fn([query])[0], dtype=float)
-            q_norm = float(np.linalg.norm(q_vec))
-            if q_norm == 0:
-                return []
-            mat = np.asarray(self._vecs, dtype=float)
-            norms = np.linalg.norm(mat, axis=1)
-            sims = np.divide(mat @ q_vec, norms * q_norm, out=np.zeros(len(self._vecs)), where=(norms > 0))
+            raw = self.embed_fn([query])[0]
         except Exception:
             return []
+        if np is not None:
+            try:
+                q_vec = np.asarray(raw, dtype=float)
+                q_norm = float(np.linalg.norm(q_vec))
+                if q_norm == 0:
+                    return []
+                mat = np.asarray(self._vecs, dtype=float)
+                norms = np.linalg.norm(mat, axis=1)
+                sims = np.divide(mat @ q_vec, norms * q_norm, out=np.zeros(len(self._vecs)), where=(norms > 0))
+                sims = [float(value) for value in sims]
+            except Exception:
+                return []
+        else:
+            # 没有 numpy 时用纯 Python 余弦，保持可选向量不依赖额外安装。
+            sims = _cosines([float(value) for value in raw], self._vecs)
         hits: list[Hit] = []
         for idx, sim in enumerate(sims):
             doc = self.bm25.docs[idx]

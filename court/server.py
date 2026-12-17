@@ -1,7 +1,11 @@
 import json
+import os
 from pathlib import Path
 import subprocess
+from contextlib import asynccontextmanager
+from threading import Event, Thread
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field
 from dotenv import load_dotenv
@@ -11,6 +15,8 @@ from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+import psycopg
+from pymongo.errors import PyMongoError
 
 from . import model, ocr
 from .hearing import PHASES, ROLES, counterfactual, simulate
@@ -18,12 +24,39 @@ from .law import LAWS, catalog
 from .rag import get_case_retriever, get_law_retriever, verify_temporal_validity
 from .schemas import Docket, Input
 from .live import router
+from .accounts import router as account_router
+from .workspace import MAX_UPLOAD, router as workspace_router
+from .persistent import router as persistent_router
+from .jobs import router as job_router, run_worker
+from .storage import StorageUnavailable, enabled as storage_enabled
 
 ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env")
-app = FastAPI(title="听讼 · 模拟法庭", docs_url=None, redoc_url=None, openapi_url=None)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
+
+
+@asynccontextmanager
+async def lifespan(app):
+    stop = Event()
+    worker = Thread(target=run_worker, args=(stop,), daemon=True) if storage_enabled() else None
+    if worker:
+        worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        if worker:
+            await run_in_threadpool(worker.join, 3)
+
+
+app = FastAPI(title="听讼 · 模拟法庭", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=[
+    host.strip() for host in os.getenv("COURT_ALLOWED_HOSTS", "127.0.0.1,localhost,[::1]").split(",")
+])
 app.include_router(router)
+app.include_router(account_router)
+app.include_router(workspace_router)
+app.include_router(persistent_router)
+app.include_router(job_router)
 app.mount("/static", StaticFiles(directory=ROOT / "web"), name="web")
 
 
@@ -37,13 +70,23 @@ PUBLIC = {c["id"]: c for c in load_data("casebook.json") + load_data("public_cas
 
 @app.middleware("http")
 async def local(request: Request, call_next):
-    if request.method == "POST":
+    if request.method in {"POST", "PUT", "DELETE"}:
         origin = request.headers.get("origin")
-        if (origin and origin != str(request.base_url).rstrip("/")) or request.headers.get("x-court") != "1":
+        host = request.headers.get("host", "").strip().lower()
+        # 内网穿透/反向代理会终止 TLS，Origin 的协议可能是 https 而后端看到 http；
+        # 只比较主机（含端口）是否与 Host 一致，跨站 Origin 仍会被拒绝。
+        if origin:
+            origin_host = urlsplit(origin).netloc.strip().lower()
+            if not host or origin_host != host:
+                return JSONResponse({"detail": "仅接受本地工作台发起的请求。"}, status_code=403)
+        if request.headers.get("x-court") != "1":
             return JSONResponse({"detail": "仅接受本地工作台发起的请求。"}, status_code=403)
         length = request.headers.get("content-length", "")
         limit = ocr.MAX_BYTES if request.url.path == "/api/ocr" else 1_500_000
-        if not length.isdecimal() or len(length) > 9 or int(length) > limit:
+        if request.url.path.startswith("/api/cases/") and request.url.path.endswith("/materials"):
+            limit = MAX_UPLOAD
+        if (length and (not length.isdecimal() or len(length) > 9 or int(length) > limit)
+                or not length and request.method in {"PUT", "POST"} and limit != MAX_UPLOAD):
             return JSONResponse({"detail": "请检查材料大小。"}, status_code=413)
     response = await call_next(request)
     response.headers["Content-Security-Policy"] = (
@@ -53,6 +96,17 @@ async def local(request: Request, call_next):
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
+
+
+@app.exception_handler(StorageUnavailable)
+async def missing_storage(request, exc):
+    return JSONResponse({"detail": str(exc)}, status_code=503)
+
+
+@app.exception_handler(psycopg.OperationalError)
+@app.exception_handler(PyMongoError)
+async def unavailable_storage(request, exc):
+    return JSONResponse({"detail": "数据服务暂时不可用，请稍后重试。"}, status_code=503)
 
 
 @app.exception_handler(RequestValidationError)
@@ -66,23 +120,25 @@ async def bad_input(request, exc):
 
 @app.get("/")
 def home():
+    return FileResponse(ROOT / "web/workspace.html")
+
+
+@app.get("/demo")
+def demo():
     return FileResponse(ROOT / "web/index.html")
 
 
 @app.get("/api/config")
 def configuration():
-    law_ret = get_law_retriever()
-    return {**catalog(), "manifest":load_data("manifest.json"), "roles": ROLES, "phases": PHASES, "examples": EXAMPLES, "model": model.config(),
-            "rag": {"enabled": True, "mode": law_ret.index.mode, "law_count": len(LAWS)},
+    law_retriever = get_law_retriever()
+    return {**catalog(), "manifest":load_data("manifest.json"),
+            "roles": ROLES | {"witness": "证人", "expert": "专家辅助人"}, "phases": PHASES, "examples": EXAMPLES, "model": model.config(),
+            "rag": {"enabled": True, "mode": law_retriever.index.mode, "law_count": len(LAWS), "law_corpus": len(law_retriever.records),
+                    "chunk_threshold": 800},
             "ocr": ocr.available(), "public": [
                 {k:v for k,v in c.items() if k != "target"} | {"title": c["docket"]["title"],
                      "docket": Docket.model_validate(c["docket"]).model_copy(update={"use_model": False}).model_dump()}
                 for c in PUBLIC.values()]}
-
-
-class Draft(Docket):
-    plaintiff: str = Field(default="", max_length=8000)
-    defendant: str = Field(default="", max_length=8000)
 
 
 class RagQuery(Input):
@@ -95,29 +151,34 @@ class RagQuery(Input):
 
 
 @app.post("/api/rag/search")
-def rag_search(req: RagQuery):
-    law_ret = get_law_retriever()
-    case_ret = get_case_retriever()
-    raw_laws = law_ret.search(req.query, kind=req.kind, top_k=req.top_k)
-    raw_counters = law_ret.search_adversarial(req.query, raw_laws, kind=req.kind, top_k=3) if req.adversarial else []
-    laws = [
-        {"code": h.doc_id, "title": h.meta["title"], "number": h.meta["number"],
-         "authority_level": h.meta.get("authority_level", ""), "summary": h.meta["summary"],
-         "score": h.score, **verify_temporal_validity(h.meta, req.case_date)}
-        for h in raw_laws
-    ]
-    counter_laws = [
-        {"code": h.doc_id, "title": h.meta["title"], "number": h.meta["number"],
-         "authority_level": h.meta.get("authority_level", ""), "summary": h.meta["summary"],
-         "counter_reason": h.meta.get("counter_reason", ""), "score": h.score,
-         **verify_temporal_validity(h.meta, req.case_date)}
-        for h in raw_counters
-    ]
-    cases = [
-        {"id": h.doc_id, "title": h.meta["title"], "rule": h.meta["rule"], "score": h.score}
-        for h in case_ret.search(req.query, kind=req.kind, exclude_case_id=req.exclude_case_id, top_k=3)
-    ]
-    return {"mode": law_ret.index.mode, "case_date": req.case_date, "laws": laws, "counter_laws": counter_laws, "cases": cases}
+def rag_search(query: RagQuery):
+    """只读检索：法条双路（支持 + 对抗反驳）、时间效力核验与类案要旨，不含案卷材料。"""
+    retriever = get_law_retriever()
+    law_hits = retriever.search(query.query, kind=query.kind, top_k=query.top_k)
+    counter_hits = (retriever.search_adversarial(query.query, law_hits, kind=query.kind, top_k=3)
+                    if query.adversarial else [])
+    case_hits = get_case_retriever().search(query.query, kind=query.kind,
+                                            exclude_case_id=query.exclude_case_id, top_k=3)
+    return {"mode": retriever.index.mode, "case_date": query.case_date,
+            "laws": [{"code": hit.doc_id, "title": hit.meta["title"], "number": hit.meta["number"],
+                      "version": hit.meta.get("version", ""),
+                      "authority_level": hit.meta.get("authority_level", ""),
+                      "summary": hit.meta["summary"], "score": round(hit.score, 3),
+                      **verify_temporal_validity(hit.meta, query.case_date)} for hit in law_hits],
+            "counter_laws": [{"code": hit.doc_id, "title": hit.meta["title"], "number": hit.meta["number"],
+                              "version": hit.meta.get("version", ""),
+                              "authority_level": hit.meta.get("authority_level", ""),
+                              "summary": hit.meta["summary"],
+                              "counter_reason": hit.meta.get("counter_reason", ""),
+                              "score": round(hit.score, 3),
+                              **verify_temporal_validity(hit.meta, query.case_date)} for hit in counter_hits],
+            "cases": [{"id": hit.doc_id, "title": hit.meta["title"], "rule": hit.meta["rule"],
+                       "score": round(hit.score, 3)} for hit in case_hits]}
+
+
+class Draft(Docket):
+    plaintiff: str = Field(default="", max_length=8000)
+    defendant: str = Field(default="", max_length=8000)
 
 
 @app.post("/api/validate")
@@ -139,6 +200,7 @@ class CounterfactualReq(Input):
 
 @app.post("/api/counterfactual")
 def run_counterfactual(req: CounterfactualReq):
+    """单变量反事实推演：不修改已保存案卷，只返回争点状态与证据力变化。"""
     try:
         return counterfactual(req.docket, req.target_id, req.action, req.new_status)
     except ValueError as exc:
