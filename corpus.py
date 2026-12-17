@@ -212,7 +212,6 @@ def evaluate_ablation(rounds: int = 3) -> dict:
         base = _run_offline_room(case, key, rounds=rounds, rag=True, early_stop=False, swap_order=False)
         swapped = _run_offline_room(case, key, rounds=rounds, rag=True, early_stop=False, swap_order=True)
         fast = _run_offline_room(case, key, rounds=rounds, rag=True, early_stop=True, swap_order=False)
-        no_rag = _run_offline_room(case, key, rounds=rounds, rag=False, early_stop=False, swap_order=False)
 
         base_states = {f["key"]: f["state"] for f in base["findings"]}
         swap_states = {f["key"]: f["state"] for f in swapped["findings"]}
@@ -246,7 +245,6 @@ def evaluate_ablation(rounds: int = 3) -> dict:
             "events_early_stop": len(fast["events"]),
             "events_saved": saved_events,
             "rag_trace_turns": coverage["turns"],
-            "no_rag_trace_turns": sum(bool(event.get("rag")) for event in no_rag["events"]),
             "rag_law_hits": coverage["law_hits"],
             "rag_counter_hits": coverage["counter_hits"],
             "temporal_warnings": coverage["warnings"],
