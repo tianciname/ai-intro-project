@@ -164,6 +164,18 @@ class WorkspaceAcceptance(unittest.TestCase):
         with patch.dict(os.environ, {"COURT_MCP_TOKEN": token}):
             self.assertEqual(find_submitted_evidence("转账", "delivery")["evidence"][0]["id"], "E01")
 
+    def test_account_overview_summarizes_library(self):
+        uploaded = self.client.post(self.base + "/materials?name=check.csv", headers=HEADERS,
+                                    content=b"item,amount\na,10\n")
+        self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        response = self.client.get("/api/account/overview")
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["account"]["email"], self.user["email"])
+        self.assertEqual(data["counts"]["cases"], 1)
+        self.assertGreaterEqual(data["counts"]["materials"], 1)
+        self.assertEqual(data["documents"][0]["filename"], "check.csv")
+
     def test_practice_library_and_followup(self):
         cases = self.client.get("/api/cases/practice").json()
         self.assertEqual({item["key"] for item in cases}, {
