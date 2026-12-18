@@ -64,7 +64,7 @@ def mcp_evidence_step(case, step, report):
             f"{hit['id']} {hit['name']}「{_short(hit['excerpt'])}」" for hit in hits[:2])
     else:
         detail = "未检索到与当前争点直接匹配的已提交材料。"
-    return {"kind": "tool", "tool": "mcp.find_submitted_evidence", "title": "MCP · 检索已提交证据",
+    return {"kind": "tool", "tool": "case.find_submitted_evidence", "title": "案卷检索 · 已提交证据",
             "args": {"query": _short(query, 30), "topic": topic or ""}, "detail": detail, "status": "ok"}
 
 
@@ -80,7 +80,7 @@ def mcp_analyze_step(report, step):
     if finding and finding.get("evidence_score"):
         score = finding["evidence_score"]
         focus = f"；当前争点证据力 {score['score']} 分（{score['level']}）"
-    return {"kind": "tool", "tool": "mcp.analyze_case", "title": "MCP · 复核争点与证据力",
+    return {"kind": "tool", "tool": "case.analyze_case", "title": "争点复核 · 证据力",
             "args": {"issues": len(findings)}, "detail": f"共审查 {len(findings)} 项争点：{summary or '尚无争点'}{focus}。",
             "status": "ok"}
 
@@ -94,10 +94,10 @@ def mcp_law_dates_step(case, report, bundle):
         finding = focus_finding(report)
         codes = list(finding.get("laws", [])[:3]) if finding else []
     if not codes:
-        return {"kind": "tool", "tool": "mcp.check_law_dates", "title": "MCP · 核对法条时间效力",
+        return {"kind": "tool", "tool": "law.check_dates", "title": "法条核验 · 时间效力",
                 "status": "skipped", "detail": "当前没有需要核验时间效力的候选法条。"}
     if not case.occurred:
-        return {"kind": "tool", "tool": "mcp.check_law_dates", "title": "MCP · 核对法条时间效力",
+        return {"kind": "tool", "tool": "law.check_dates", "title": "法条核验 · 时间效力",
                 "status": "skipped", "detail": "案卷未填写案发日期，暂不能核对新旧法衔接。"}
     notes = []
     for code in codes[:3]:
@@ -105,7 +105,7 @@ def mcp_law_dates_step(case, report, bundle):
         state = {"current": "现行有效", "superseded": "已被替代", "not_yet": "当时尚未施行"}.get(
             info.get("status"), "待核对")
         notes.append(f"{info.get('title', code)} {info.get('number', '')}（{state}）")
-    return {"kind": "tool", "tool": "mcp.check_law_dates", "title": "MCP · 核对法条时间效力",
+    return {"kind": "tool", "tool": "law.check_dates", "title": "法条核验 · 时间效力",
             "args": {"occurred": case.occurred.isoformat(), "laws": codes[:3]},
             "detail": f"以案发日 {case.occurred.isoformat()} 核对：" + "；".join(notes) + "。",
             "status": "ok"}

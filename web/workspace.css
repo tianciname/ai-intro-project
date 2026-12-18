@@ -983,6 +983,14 @@ button.inspector-button.current { box-shadow: 0 2px 8px rgba(30, 42, 90, .1); }
 .evidence-file { margin-top: 4px; }
 .evidence-tools { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
 .sidebar-body .evidence-tools button { min-height: 29px; padding: .15rem .55rem; border-radius: 7px; background: #eef2ff; color: #4354b5; font-size: .76rem; }
+.topic-choices { display: grid; gap: 4px; margin-top: 4px; }
+.check-row.compact-check { padding: 4px 6px; border: 1px solid #e3e8f3; border-radius: 8px; background: #fafbff; }
+.check-row.compact-check .check-copy strong { font-size: .8rem; font-weight: 550; }
+.supplement-side { margin-top: 12px; padding: 10px; border: 1px dashed #c7d2ef; border-radius: 12px; background: #f8faff; }
+.supplement-side h3 { font-size: .88rem; }
+.supplement-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 0; border-top: 1px solid #e8edf8; }
+.supplement-row:first-of-type { border-top: 0; }
+.supplement-row strong { display: block; font-size: .82rem; overflow-wrap: anywhere; }
 .sidebar-body .attachment-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 0; border-top: 1px solid #edf0f7; }
 .sidebar-body .attachment-row > div:first-child { flex: 1; min-width: 0; }
 .sidebar-body .attachment-row strong { display: block; font-size: .84rem; overflow-wrap: anywhere; }

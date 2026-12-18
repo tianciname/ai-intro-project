@@ -1,6 +1,7 @@
 """Persistent workspace storage. Redis only holds recoverable or short-lived state."""
 from contextlib import contextmanager
 from functools import lru_cache
+from queue import Empty, LifoQueue
 import os
 from pathlib import Path
 from threading import Lock
@@ -85,6 +86,31 @@ CREATE INDEX IF NOT EXISTS court_jobs_ready ON court_jobs (status, available_at)
 
 _initialized = set()
 _lock = Lock()
+_POOL_MAX = 8
+_pools: dict[str, LifoQueue] = {}
+
+
+def _connection_pool(dsn):
+    with _lock:
+        pool = _pools.get(dsn)
+        if pool is None:
+            pool = LifoQueue(maxsize=_POOL_MAX)
+            _pools[dsn] = pool
+        return pool
+
+
+def _acquire_connection(dsn, pool):
+    while True:
+        try:
+            connection = pool.get_nowait()
+        except Empty:
+            return psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5)
+        if not connection.closed:
+            return connection
+        try:
+            connection.close()
+        except Exception:
+            pass
 
 
 class StorageUnavailable(Exception):
@@ -100,7 +126,10 @@ def database():
     dsn = os.getenv("COURT_POSTGRES_URL")
     if not dsn:
         raise StorageUnavailable("请先配置 PostgreSQL，或打开公开案例体验。")
-    with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5) as connection:
+    pool = _connection_pool(dsn)
+    connection = _acquire_connection(dsn, pool)
+    reusable = True
+    try:
         if dsn not in _initialized:
             with _lock:
                 if dsn not in _initialized:
@@ -109,6 +138,32 @@ def database():
                         connection.execute(SCHEMA)
                     _initialized.add(dsn)
         yield connection
+        connection.commit()
+    except BaseException:
+        reusable = False
+        try:
+            connection.rollback()
+            reusable = not connection.closed and not getattr(connection, "broken", False)
+        except Exception:
+            try:
+                connection.close()
+            except Exception:
+                pass
+        raise
+    finally:
+        if not reusable or connection.closed or getattr(connection, "broken", False):
+            try:
+                connection.close()
+            except Exception:
+                pass
+        else:
+            try:
+                pool.put_nowait(connection)
+            except Exception:
+                try:
+                    connection.close()
+                except Exception:
+                    pass
 
 
 @lru_cache

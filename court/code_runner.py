@@ -1,10 +1,11 @@
 """角色智能体自由编写 Python 的受控执行器。
 
 代码在独立子进程中运行，工作目录为一次性临时目录；上下文 JSON 写入工作目录的
-input.json，同时通过 stdin 传入。允许使用当前虚拟环境的依赖、标准库、文件读写；
-默认禁止联网，只有案件显式开启时才允许访问网络。服务端密钥类环境变量不会暴露
-给子进程。执行有超时、内存、输出与进程树清理限制，结果连同源码回流到模型上下文
-和前端工作轨迹。
+input.json，同时通过 stdin 传入。允许使用当前虚拟环境的依赖与标准库；文件读写
+仅限工作目录，禁止启动子进程、加载 ctypes 和创建链接文件。默认禁止联网，只有
+案件显式开启时才允许访问网络；网络、文件越权和进程调用都会被记录为拦截次数。
+服务端密钥类环境变量不会暴露给子进程。执行有超时、内存、输出与进程树清理限制，
+结果连同源码回流到模型上下文和前端工作轨迹。
 """
 import ctypes
 import json
@@ -28,28 +29,117 @@ INTERNAL_FILES = {
 }
 NETWORK_LOG = ".court-network.log"
 
-NETWORK_GUARD = """import os
-import socket
+SANDBOX_GUARD = r'''import os
+import sys
 
-_log = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".court-network.log")
+_WORKDIR = os.path.normcase(os.path.realpath(os.path.dirname(os.path.abspath(__file__))))
+_ALLOW_NETWORK = os.environ.get("COURT_CODE_NETWORK") == "allowed"
+_LOG = os.path.join(_WORKDIR, ".court-network.log")
+_ROOTS = []
+for _key in ("prefix", "base_prefix", "exec_prefix", "base_exec_prefix"):
+    _value = getattr(sys, _key, "")
+    if _value:
+        _ROOTS.append(os.path.normcase(os.path.realpath(_value)))
+_exec_dir = os.path.dirname(os.path.realpath(sys.executable))
+if _exec_dir:
+    _ROOTS.append(os.path.normcase(_exec_dir))
+# 绘图/时区库可能读取系统只读资源目录，这些目录不包含用户私有文件。
+_win_dir = os.environ.get("WINDIR") or os.environ.get("SYSTEMROOT") or ""
+for _readonly in (os.path.join(_win_dir, "Fonts") if _win_dir else "",
+                  "/usr/share/fonts", "/usr/share/zoneinfo", "/System/Library/Fonts"):
+    if _readonly and os.path.isdir(_readonly):
+        _ROOTS.append(os.path.normcase(os.path.realpath(_readonly)))
+_ROOTS = tuple(dict.fromkeys(_ROOTS))
 
 
-def _deny(*args, **kwargs):
+def _record(kind):
     try:
-        with open(_log, "a", encoding="utf-8") as handle:
-            handle.write("1\\n")
+        fd = os.open(_LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, (kind + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
     except OSError:
         pass
-    raise PermissionError("角色代码联网已被当前案件策略禁止。")
 
 
-socket.socket.connect = _deny
-socket.socket.connect_ex = _deny
-socket.create_connection = _deny
-socket.getaddrinfo = _deny
-socket.gethostbyname = _deny
-socket.gethostbyname_ex = _deny
-"""
+def _real(path):
+    if isinstance(path, bytes):
+        path = os.fsdecode(path)
+    elif not isinstance(path, str):
+        return None
+    try:
+        if not os.path.isabs(path):
+            path = os.path.join(os.getcwd(), path)
+        return os.path.normcase(os.path.realpath(path))
+    except (OSError, ValueError):
+        return None
+
+
+def _under(path, root):
+    return path == root or path.startswith(root + os.sep)
+
+
+def _inside(path):
+    real = _real(path)
+    return real is not None and _under(real, _WORKDIR)
+
+
+def _readable(path):
+    real = _real(path)
+    if real is None:
+        return True
+    return _under(real, _WORKDIR) or any(_under(real, root) for root in _ROOTS)
+
+
+def _deny(message, kind="blocked"):
+    _record(kind)
+    raise PermissionError(message)
+
+
+def _hook(event, args):
+    if event == "open":
+        path = args[0] if args else None
+        if isinstance(path, int) or path is None:
+            return
+        mode = args[1] if len(args) > 1 and isinstance(args[1], str) else "r"
+        flags = args[2] if len(args) > 2 and isinstance(args[2], int) else 0
+        writing = any(ch in mode for ch in "wax+") or bool(
+            flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND))
+        if writing:
+            if not _inside(path):
+                _deny("角色代码只允许在工作目录内写入文件。")
+        elif not _readable(path):
+            _deny("角色代码只允许读取工作目录和 Python 运行环境内的文件。")
+    elif event in ("os.listdir", "os.scandir"):
+        path = args[0] if args else "."
+        if path is not None and not _readable(path):
+            _deny("角色代码只允许查看工作目录和 Python 运行环境。")
+    elif event in ("os.remove", "os.rmdir", "os.mkdir", "os.chmod", "os.chown", "os.truncate"):
+        if args and args[0] is not None and not _inside(args[0]):
+            _deny("角色代码只允许修改工作目录内的文件。")
+    elif event == "os.rename":
+        if len(args) >= 2 and (not _inside(args[0]) or not _inside(args[1])):
+            _deny("角色代码只允许在工作目录内重命名文件。")
+    elif event in ("os.symlink", "os.link"):
+        _deny("角色代码不允许创建链接文件。")
+    elif event in ("subprocess.Popen", "os.system", "os.posix_spawn", "os.spawn", "os.exec",
+                   "os.fork", "pty.fork"):
+        _deny("角色代码不允许启动子进程或外部命令。")
+    elif event == "ctypes.dlopen":
+        _deny("角色代码不允许加载动态链接库或调用外部系统接口。")
+    elif not _ALLOW_NETWORK and event in {
+        "socket.__new__", "socket.connect", "socket.bind", "socket.getaddrinfo",
+        "socket.gethostbyname", "socket.gethostbyaddr", "socket.sendto", "socket.sendmsg",
+        "socket.sendfile",
+    }:
+        _deny("角色代码联网已被当前案件策略禁止。", "network")
+
+
+sys.addaudithook(_hook)
+'''
+# 保留旧名字作为兼容别名，实际同时约束网络、文件、子进程与 ctypes。
+NETWORK_GUARD = SANDBOX_GUARD
 
 
 def _env(workdir: Path, input_path: Path, allow_network: bool):
@@ -58,6 +148,7 @@ def _env(workdir: Path, input_path: Path, allow_network: bool):
     env.update({
         "PYTHONIOENCODING": "utf-8",
         "PYTHONUTF8": "1",
+        "PYTHONNOUSERSITE": "1",
         "PYTHONPATH": str(workdir),
         "HOME": str(workdir),
         "USERPROFILE": str(workdir),
@@ -99,6 +190,12 @@ def _collect_files(workdir: Path):
             continue
         relative = path.relative_to(workdir).as_posix()
         if relative in INTERNAL_FILES or "__pycache__" in path.parts:
+            continue
+        try:
+            # 跳过符号链接/目录联接，避免读取工作目录之外的文件。
+            if path.is_symlink() or not path.resolve().is_relative_to(workdir.resolve()):
+                continue
+        except OSError:
             continue
         size = path.stat().st_size
         item = {"name": relative, "size": size}
@@ -275,8 +372,8 @@ def run_python(code, context=None, timeout=20, *, allow_network=False, cancel_ev
         input_path = workdir / "input.json"
         input_path.write_text(payload, encoding="utf-8")
         (workdir / "main.py").write_text(code, encoding="utf-8")
-        if not allow_network:
-            (workdir / "sitecustomize.py").write_text(NETWORK_GUARD, encoding="utf-8")
+        # 无论是否允许联网，都启用文件/进程/ctypes 沙箱；网络由环境变量单独放行。
+        (workdir / "sitecustomize.py").write_text(SANDBOX_GUARD, encoding="utf-8")
         stdout_path = workdir / ".court-stdout"
         stderr_path = workdir / ".court-stderr"
         job = None

@@ -27,8 +27,8 @@ class AgentTraceTest(unittest.TestCase):
         opened = room.events[-1]
         self.assertEqual(opened["origin"], "local")
         tools = [step.get("tool") for step in opened["trace"]]
-        self.assertIn("mcp.find_submitted_evidence", tools)
-        self.assertIn("mcp.analyze_case", tools)
+        self.assertIn("case.find_submitted_evidence", tools)
+        self.assertIn("case.analyze_case", tools)
         self.assertIn("rag.search_laws", tools)
         self.assertTrue(any(step["kind"] == "think" for step in opened["trace"]))
         room.advance(Move(revision=1, speech="原告本人陈述借款经过。"))

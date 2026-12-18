@@ -18,6 +18,7 @@ from redis.exceptions import RedisError
 from .accounts import current_user
 from .calculation import calculate
 from .law import TOPICS, applicable, topics_for
+from .limits import hit
 from .ocr import read_material
 from .research import (archive, check_source, compare_version, list_research, local_laws,
                        public_search, search_docket)
@@ -67,6 +68,11 @@ def ping_workers(job_id):
 
 @router.post("/jobs", status_code=202)
 def queue_job(case_id: str, data: JobInput, user=Depends(current_user)):
+    hit(f"job:{user['id']}", 120, 600, "后台任务提交过于频繁，请稍后再试。")
+    if data.kind == "ocr":
+        hit(f"job-ocr:{user['id']}", 30, 600, "文字识别任务提交过于频繁，请稍后再试。")
+    elif data.kind == "research":
+        hit(f"job-research:{user['id']}", 30, 600, "法律检索任务提交过于频繁，请稍后再试。")
     job_id = uuid4().hex
     with database() as db:
         require_case(db, case_id, user["id"], lock=True)

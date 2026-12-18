@@ -6,11 +6,13 @@ from typing import Literal
 import secrets
 import re
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import Field, ValidationError
 
 from . import prompts
+from .accounts import current_user
 from .agent_tools import build_tool_steps
+from .limits import hit
 from .hearing import simulate, ROLES
 from .law import TOPICS
 from .provider import Provider, ProviderError, chat, generate, summarize_stages, OUTCOME_CN
@@ -272,6 +274,11 @@ class Room:
             self.retriever = EvidenceRetriever()
         self.retriever.add_evidence(self.case.evidence)
         self.clerk(f"案卷《{self.case.title}》已登记，庭前材料 {len(self.case.evidence)} 份。按发言顺序记录。","开庭")
+
+    def rebuild_retriever(self):
+        """案卷增删证据后重建长材料切片索引，避免检索结果仍指向旧证据集合。"""
+        self.retriever = EvidenceRetriever()
+        self.retriever.add_evidence(self.case.evidence)
 
     def log(self, role, phase, origin, **message):
         if not message.get("procedural") and message.get("content"):
@@ -578,8 +585,10 @@ rooms: dict[str,Room] = {}
 guard = Lock()
 
 
-@router.post("/provider/test")
-def test_provider(provider: Provider):
+@router.post("/provider/test", dependencies=[Depends(current_user)])
+def test_provider(provider: Provider, request: Request = None):
+    if request is not None:
+        hit(f"provider-test:{request.state.user['id']}", 10, 300, "连接测试过于频繁，请稍后再试。")
     try:
         return chat(provider,"只回答 OK。",{"message":"连接测试"},test=True)
     except ProviderError as exc:
@@ -621,7 +630,7 @@ def legacy_hearing(key: str | None = None):
 
 
 @router.post("/live/{key}/close")
-def close(key: str):
+def close(key: str, user=Depends(current_user)):
     with guard:
         rooms.pop(key,None)
     return {"ok":True}

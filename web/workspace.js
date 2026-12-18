@@ -354,6 +354,7 @@ function showCaseForm(saved = null) {
     const opened = saved ? await api("/api/cases/" + saved.id, {method: "PUT", data: input}) :
       await post("/api/cases", input);
     await openCase(opened.id);
+    if (saved) showNotice("案件信息已保存；已开始的对话使用开庭时的案卷快照，改动对新开对话生效。");
   },
   el("div", {class: "form-grid"},
     fieldGroup("案件名称", field("title", docket.title || "", "text", 80, "例如：朋友间的借款争议"), "给案卷起一个方便识别的名称"),
@@ -545,11 +546,13 @@ function evidenceEntries(docket, manage = false) {
       fileActions.length ? el("div", {class: "evidence-file"}, ...fileActions) : null,
       manage ? el("div", {class: "evidence-tools"},
         button("标注位置", () => showLocators(item.id), "quiet compact"),
-        material ? button(material.version ? "修改登记信息" : "登记为证据", () => showConfirmation(material), "quiet compact") : null) : null);
+        material ? button(material.version ? "修改登记信息" : "登记为证据", () => showConfirmation(material), "quiet compact") : null,
+        manage && state.run && !state.run.result && state.run.revision < (state.run.total || 0)
+          ? button("排除并分支", () => forkEvidence(item.id, "exclude_evidence"), "quiet compact") : null) : null);
     return el("section", {class: "evidence-line", "data-evidence": item.id}, row);
   });
   const pending = (saved.materials || []).filter(material => !material.evidence_code ||
-    !docket.evidence.some(item => item.id === material.evidence_code));
+    !saved.docket.evidence.some(item => item.id === material.evidence_code));
   return [...materials, ...pending.map(material => {
     const playable = /^(image|audio|video|application\/pdf|text\/|application\/csv)/.test(material.media_type || "");
     return el("div", {class: "attachment-row"},
@@ -573,11 +576,16 @@ function showConfirmation(material, extracted = "") {
   const next = ["", ...docket.evidence.map(item => Number(item.id.slice(1)))].reduce((a, b) => Math.max(a, b), 0) + 1;
   const evidenceId = evidence?.id || "E" + String(next).padStart(2, "0");
   const topicChoices = state.config.groups[docket.kind].map(key => [key, state.config.topics[key].title]);
+  const selectedTopics = new Set(evidence?.topics || []);
+  const topicBoxes = el("div", {class: "topic-choices"}, ...topicChoices.map(([key, title]) => {
+    const box = el("input", {type: "checkbox", name: "topic", value: key, ...(selectedTopics.has(key) ? {checked: ""} : {})});
+    return el("label", {class: "check-row compact-check"}, box, el("span", {class: "check-copy"}, el("strong", {}, title)));
+  }));
   const submit = form("确认登记为证据", async data => {
     const input = Object.fromEntries(data);
-    input.topics = input.topic ? [input.topic] : [];
+    input.topics = [...new Set(data.getAll("topic").map(String).filter(Boolean))].slice(0, 5);
     delete input.topic;
-    input.status = "checked";
+    input.status = input.status || "pending";
     await post(caseUrl() + "/materials/" + material.id + "/confirm", input);
     await openCase(state.case.id);
   },
@@ -586,7 +594,10 @@ function showConfirmation(material, extracted = "") {
   label("提交方", select("side", [["p", "原告"], ["d", "被告"]], evidence?.side || state.case.seat)),
   label("材料类型", select("category", [["material", "一般证据"], ["witness", "证人陈述"],
     ["expert", "鉴定意见"]], evidence?.category)),
-  label("关联争点", select("topic", [["", "暂不选择"], ...topicChoices], evidence?.topics[0])),
+  el("div", {class: "field-group"}, el("span", {class: "field-title"}, "核验状态"),
+    select("status", [["pending", "待核对"], ["checked", "已核对原件"], ["disputed", "存在争议"]],
+      evidence?.status || "pending")),
+  el("div", {class: "field-group span-2"}, el("span", {class: "field-title"}, "关联争点（可多选）"), topicBoxes),
   label("证明方向", select("direction", [["support", "支持"], ["against", "反驳"]], evidence?.direction)),
   label("同源分组（同一来源拆成多份时填相同组名，评分时合并去重）",
     field("source_group", evidence?.source_group || "", "text", 60)),
@@ -1280,11 +1291,20 @@ function toggleSidebar() {
   const open = mobile ? !shell.classList.contains("sidebar-open") : shell.classList.contains("sidebar-collapsed");
   setSidebar(open);
 }
+async function forkEvidence(evidenceId, mode) {
+  if (!state.run) return;
+  const result = await post(runUrl() + "/fork", {revision: state.run.revision, mode, value: evidenceId});
+  await refreshCase();
+  renderRun(result);
+  showNotice(mode === "add_evidence" ? "已补交材料并建立新的对话分支，原对话未改变。" : "已在新的对话分支中排除该材料，原对话未改变。");
+}
 function drawSidebar(aside) {
   if (!state.case) return;
-  const docket = state.case.docket;
+  // 对话页展示该对话开庭时的案卷快照；未进入对话时展示案件当前案卷。
+  const docket = state.run?.docket || state.case.docket;
   const head = el("div", {class: "sidebar-head"},
-    el("div", {}, el("h2", {}, "案卷材料"), el("small", {class: "muted"}, docket.evidence.length + " 份材料")),
+    el("div", {}, el("h2", {}, "案卷材料"), el("small", {class: "muted"},
+      (state.run ? "当前对话 · " : "") + docket.evidence.length + " 份材料")),
     button("收起", () => setSidebar(false), "quiet"));
   const tab = (key, title) => button(title, () => {
     state.sideTab = key;
@@ -1325,18 +1345,31 @@ function drawSidebar(aside) {
         el("div", {class: "law-results"})));
   } else if (state.sideTab === "statements") {
     body.append(
+      state.run ? text("当前显示的是这段对话开庭时的案卷快照；修改案件信息或检查自认会保存到案件，对新开对话生效。补交或排除材料请到「材料」页操作。", "muted") : null,
       el("section", {class: "case-side"}, el("h3", {}, "原告陈述"), text(docket.plaintiff || "", "speech")),
       el("section", {class: "case-side"}, el("h3", {}, "被告陈述"), text(docket.defendant || "", "speech")),
-      button("编辑案件信息", () => showCaseForm(state.case), "secondary"),
+      button(state.run ? "编辑案件信息（对新对话生效）" : "编辑案件信息", () => showCaseForm(state.case), "secondary"),
       el("section", {class: "ack-slot"},
         button("检查疑似自认", async () => {
-          const report = await post("/api/hearing", {...docket, use_model: false});
+          const report = await post("/api/hearing", {...state.case.docket, use_model: false});
           const result = ackReviewPanel(state.case, report);
           body.querySelector(".ack-slot").replaceChildren(result || text("没有发现需要复核的自认提示。", "muted"));
         }, "secondary")));
   } else {
     const entries = evidenceEntries(docket, true);
     body.append(...(entries.length ? entries : [text("还没有材料。可以在下方上传附件并登记。", "muted")]));
+    if (state.run && !state.run.result && state.run.revision < (state.run.total || 0)) {
+      const inRun = new Set(docket.evidence.map(item => item.id));
+      const additions = state.case.docket.evidence.filter(item => !inRun.has(item.id));
+      if (additions.length) {
+        body.append(el("section", {class: "case-side supplement-side"},
+          el("h3", {}, "可补交到当前对话"),
+          text("以下材料已登记在案件中，但这段对话开庭时还没有。补交会从当前节点生成新的推演分支，不改动原对话。", "muted"),
+          ...additions.map(item => el("div", {class: "supplement-row"},
+            el("div", {}, el("strong", {}, item.name), el("div", {class: "meta"}, sideName(item.side) + "提交")),
+            button("补交并分支", () => forkEvidence(item.id, "add_evidence"), "secondary compact")))));
+      }
+    }
     const upload = form("上传附件", async data => {
       const file = data.get("file");
       if (!file?.size) throw new Error("请先选择要上传的附件。");

@@ -1,6 +1,7 @@
 """逐轮自由发言。凭证只存在单次调用内，服务不保存密钥和请求正文。"""
 import ipaddress
 import json
+import os
 import re
 import socket
 import threading
@@ -25,6 +26,21 @@ ELEMENT_STATUSES = {"satisfied", "unsatisfied", "disputed", "unknown"}
 MAX_CODE_ROUNDS = 3
 CODE_TIMEOUT = 20
 CODE_TOTAL_SECONDS = 45
+HISTORY_BUDGET_CHARS = 16000
+HISTORY_MAX_ITEMS = 24
+
+
+def _window_history(entries):
+    """只保留最近、能放进上下文的连续发言，避免长庭审把早期历史无限带入模型。"""
+    selected, used = [], 0
+    for item in reversed(entries):
+        cost = len(json.dumps(item, ensure_ascii=False)) + 8
+        if selected and (len(selected) >= HISTORY_MAX_ITEMS or used + cost > HISTORY_BUDGET_CHARS):
+            break
+        selected.append(item)
+        used += cost
+    selected.reverse()
+    return selected, len(entries) - len(selected)
 
 
 class Provider(Input):
@@ -56,7 +72,7 @@ def reset_reasoning():
     _REASONING.text = ""
 
 
-def endpoint(url):
+def endpoint(url, allow_loopback=True):
     try:
         url = url.strip().rstrip("/")
         loc = urlsplit(url)
@@ -64,6 +80,8 @@ def endpoint(url):
                 loc.query or loc.fragment or re.search(r"[\s\\#?]", url) or not url.isascii()):
             raise ValueError()
         loopback = loc.hostname in ("localhost", "127.0.0.1", "::1")
+        if loopback and not allow_loopback:
+            raise ValueError()
         if loc.scheme != "https" and not (loopback and loc.scheme == "http"):
             raise ValueError()
         addrs = socket.getaddrinfo(loc.hostname, loc.port or (443 if loc.scheme == "https" else 80),
@@ -74,7 +92,7 @@ def endpoint(url):
                 raise ValueError()
         return url if url.endswith("/chat/completions") else url + "/chat/completions"
     except (ValueError, OSError, UnicodeError):
-        raise ProviderError("请核对服务地址。支持公网 HTTPS 或本机 127.0.0.1 / localhost，不能带密钥或查询参数。") from None
+        raise ProviderError("请核对服务地址。支持公网 HTTPS（本机回环地址需由管理员开启），不能带密钥或查询参数。") from None
 
 
 def chat(provider, system, body, test=False):
@@ -88,7 +106,8 @@ def chat(provider, system, body, test=False):
         raise ProviderError("请检查密钥中是否包含多余空白、换行或非英文字符。")
     if not model.strip():
         raise ProviderError("请输入服务商提供的完整模型名称。")
-    url = endpoint(root)
+    allow_loopback = bool(provider.server) or os.getenv("COURT_ALLOW_LOCAL_PROVIDER_TEST") == "1"
+    url = endpoint(root, allow_loopback=allow_loopback)
     if not secret and urlsplit(url).hostname not in {"localhost", "127.0.0.1", "::1"}:
         raise ProviderError("请填写当前服务的 API Key。")
     headers = {"Content-Type": "application/json"}
@@ -302,11 +321,15 @@ def context_for(case, step, history, report, rag_bundle=None, summaries=None, we
             entry["摘要"] = evidence.text[:240] + "…"
             entry["检索片段"] = chunks_by_evidence[evidence.id]
         materials.append(entry)
+    history_entries = [{k: e[k] for k in ("seq","role","topic","content","refs","laws","reply")} for e in history]
+    history_window, omitted = _window_history(history_entries)
     data = {"庭审任务": step["instruction"], "争点": topics,
             "原告陈述": case.plaintiff, "被告陈述": case.defendant,
             "材料": materials,
             "条文": {k: law_text(k, case.occurred) for k in sorted(keys)},
-            "已发表": [{k: e[k] for k in ("seq","role","topic","content","refs","laws","reply")} for e in history]}
+            "已发表": history_window}
+    if omitted:
+        data["历史裁剪说明"] = f"更早的 {omitted} 条发言已省略；如需回顾可结合庭审阶段小结、双方陈述和争点状态。"
     if summaries:
         data["庭审阶段小结"] = {
             key: {"小结": summaries[key]["summary"], "要点": summaries[key].get("points", [])}

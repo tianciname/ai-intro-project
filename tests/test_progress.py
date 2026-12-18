@@ -54,7 +54,8 @@ class ProgressRegistryTest(unittest.TestCase):
     def test_snapshot_records_role_skill_versions(self):
         room = Room(Docket.model_validate(EXAMPLES[0]), "judge", schedule(1))
         data = persistent.snapshot(room, {})
-        self.assertEqual(set(data["skills"]), {"court-procedure", "court-judge", "court-lawyer"})
+        self.assertEqual(set(data["skills"]), {"court-procedure", "court-judge", "court-lawyer",
+                                               "court-party", "court-witness", "court-expert"})
         self.assertEqual(data["skills"]["court-judge"]["version"], "2026-12-16")
         self.assertEqual(len(data["skills"]["court-lawyer"]["sha256"]), 12)
 

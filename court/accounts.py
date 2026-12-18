@@ -11,10 +11,10 @@ from argon2.exceptions import VerificationError
 from fastapi import APIRouter, HTTPException, Request, Response
 from psycopg.errors import UniqueViolation
 from pydantic import ConfigDict, Field
-from redis.exceptions import RedisError
 
+from .limits import digest, limit_request
 from .schemas import Input
-from .storage import cache, database
+from .storage import database
 
 router = APIRouter(prefix="/api/account")
 hasher = PasswordHasher()
@@ -42,19 +42,8 @@ def digest(token):
     return sha256(token.encode()).hexdigest()
 
 
-def rate_limit(request, action, maximum):
-    redis = cache()
-    if redis is None:
-        return
-    ip = request.client.host if request.client else "unknown"
-    key = f"court:rate:{action}:{digest(ip)}"
-    try:
-        with redis.pipeline() as pipe:
-            count, _ = pipe.incr(key).expire(key, 300, nx=True).execute()
-        if count > maximum:
-            raise HTTPException(429, "请求过于频繁，请稍后重试。")
-    except RedisError:
-        return
+def rate_limit(request, action, maximum, subject=""):
+    limit_request(request, action, maximum, 300, subject)
 
 
 def current_user(request: Request):
@@ -68,6 +57,7 @@ def current_user(request: Request):
         """, (digest(token),)).fetchone()
     if not account:
         raise HTTPException(401, "登录已过期，请重新登录。")
+    request.state.user = account
     return account
 
 
@@ -99,7 +89,7 @@ def register(data: Credentials, request: Request, response: Response):
 
 @router.post("/login")
 def login(data: Credentials, request: Request, response: Response):
-    rate_limit(request, "login", 20)
+    rate_limit(request, "login", 20, subject="login:" + data.email.lower())
     with database() as db:
         user = db.execute("SELECT id,email,password_hash FROM court_users WHERE email=%s",
                           (data.email.lower(),)).fetchone()
