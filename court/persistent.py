@@ -73,6 +73,7 @@ class RunMove(Input):
     revision: int = Field(ge=0)
     speech: str = Field(default="", max_length=3000)
     topic: str = Field(default="", max_length=25)
+    refs: list[str] = Field(default_factory=list, max_length=40)
     auto_play: bool = False
 
 
@@ -425,7 +426,7 @@ def _advance_run_locked(case_id: str, run_id: str, data: RunMove, user):
             "started_at": started, "updated_at": started, "_cancel": cancel_event,
         }
     try:
-        room.advance(Move(revision=data.revision, speech=data.speech, topic=data.topic, provider=provider),
+        room.advance(Move(revision=data.revision, speech=data.speech, topic=data.topic, refs=data.refs, provider=provider),
                      moderator=moderator, auto_play=data.auto_play, require_model=True,
                      cancel_event=cancel_event,
                      progress=lambda patch: _progress_update(run_id, patch))
