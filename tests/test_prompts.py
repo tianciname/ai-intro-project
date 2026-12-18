@@ -102,7 +102,7 @@ class PromptConfig(unittest.TestCase):
         self.assertEqual(set(versions), {"court-procedure", "court-judge", "court-lawyer",
                                           "court-party", "court-witness", "court-expert"})
         self.assertEqual(len(versions["court-judge"]["sha256"]), 12)
-        self.assertEqual(versions["court-judge"]["version"], "2026-12-16")
+        self.assertEqual(versions["court-judge"]["version"], "2026-12-18")
 
     def test_second_round_does_not_repeat_the_inquiry_block(self):
         plan = prompts.schedule(2)

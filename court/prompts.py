@@ -108,8 +108,14 @@ def skill_versions():
     result = {}
     for name in ROLE_SKILL_ORDER:
         skill = _skill_file(name)
+        related = sorted({p for r, n in ROLE_SKILL_NAMES.items() if n == name
+                          for action in PROCEDURE_ACTIONS for p in reference_paths(r, action)})
+        digest = hashlib.sha256(skill["sha256"].encode())
+        for reference in related:
+            digest.update(reference.encode())
+            digest.update((SKILLS_ROOT / reference).read_bytes())
         result[name] = {"version": skill["meta"].get("version", ""),
-                        "sha256": skill["sha256"][:12]}
+                        "sha256": digest.hexdigest()[:12]}
     return result
 
 
@@ -130,6 +136,25 @@ JUDGE_SECTIONS = {
 }
 LAWYER_SECTIONS = ("职责与边界", "举证与质证", "辩论", "工具使用", "禁止事项", "自我检查")
 LAWYER_FINAL_SECTIONS = ("职责与边界", "最后陈述", "禁止事项", "自我检查")
+PARTY_ACTIONS = {"statement", "present", "challenge", "answer", "final"}
+
+
+def reference_paths(role, action):
+    if role.endswith("_lawyer") and action == "debate":
+        return ("court-lawyer/references/evidence-review.md", "court-lawyer/references/argument-response.md")
+    if role == "judge":
+        if action in {"open", "ask", "supplement"}:
+            return ("court-judge/references/hearing-moderation.md",)
+        if action == "review":
+            return ("court-judge/references/hearing-review.md",)
+    if role in {"p", "d"} and action in PARTY_ACTIONS:
+        return ("party-statement/references/standard.md",)
+    return ()
+
+
+def reference_prompt(role, action):
+    return "".join("\n【本轮技能参考】\n" + (SKILLS_ROOT / path).read_text(encoding="utf-8")
+                   for path in reference_paths(role, action))
 
 
 def role_skill_prompt(role, action):
@@ -181,7 +206,7 @@ def system_prompt(role, action, verdict=False):
         skill = "\n【庭审流程手册】\n" + procedure_skill()["body"] + "\n"
     elif role.endswith("_lawyer"):
         skill = skill_section("举证与质证") + skill_section("辩论与质证")
-    skill += role_skill_prompt(role, action)
+    skill += role_skill_prompt(role, action) + reference_prompt(role, action)
     return (PERSONAS[role] + "\n" + ROLE_STEPS.get(role, "")
             + skill + GUIDE + (VERDICT_GUIDE if verdict else ""))
 
@@ -283,6 +308,13 @@ def validate():
         problems.append("发言字数上下限颠倒")
     problems.extend(_skill_problems())
     problems.extend(_role_skill_problems())
+    for role in ROLE_SKILL_NAMES:
+        for step in schedule(1, ("witness", "expert")):
+            if step["role"] != role:
+                continue
+            for reference in reference_paths(role, step["action"]):
+                if not (SKILLS_ROOT / reference).is_file():
+                    problems.append("缺少运行参考：" + reference)
     return problems
 
 

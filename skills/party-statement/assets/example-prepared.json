@@ -1,0 +1,29 @@
+{
+  "role": "p",
+  "action": "statement",
+  "own_statement": "约定交付两台设备，目前只见一台的签收信息，请求核对剩余交付。",
+  "own_context": "原告本方背景：仅能确认目前收到的材料，不确定签收人身份。",
+  "own_prior_speeches": [],
+  "question": null,
+  "public_materials": [
+    {
+      "id": "E01",
+      "name": "虚构示例合同",
+      "side": "p",
+      "text": "约定五月十日前交付两台设备。",
+      "topics": [
+        "breach"
+      ]
+    },
+    {
+      "id": "E02",
+      "name": "虚构示例物流记录",
+      "side": "d",
+      "text": "五月九日存在一台设备签收信息，签收人身份待核。",
+      "topics": [
+        "breach"
+      ]
+    }
+  ],
+  "human_confirmation_required": true
+}

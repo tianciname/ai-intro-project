@@ -1,0 +1,64 @@
+{
+  "topics": {
+    "delivery": "是否已完成约定的设备交付？",
+    "loss": "损失是否有相应材料支持？"
+  },
+  "evidence": [
+    {
+      "id": "E01",
+      "name": "示例合同",
+      "side": "p",
+      "text": "约定五月十日前交付两台设备。",
+      "topics": [
+        "delivery"
+      ]
+    },
+    {
+      "id": "E02",
+      "name": "示例物流记录",
+      "side": "d",
+      "text": "五月九日有一台设备的签收记录，签收人身份待核。",
+      "topics": [
+        "delivery"
+      ]
+    }
+  ],
+  "history": [
+    {
+      "seq": 1,
+      "role": "judge",
+      "content": "请双方说明交付情况。",
+      "topic": null,
+      "refs": [],
+      "laws": [],
+      "reply": null
+    },
+    {
+      "seq": 2,
+      "role": "p_lawyer",
+      "content": "E01约定交付两台设备，E02尚不能说明全部设备交付完毕。",
+      "topic": "delivery",
+      "refs": [
+        "E01",
+        "E02"
+      ],
+      "laws": [],
+      "reply": 1
+    },
+    {
+      "seq": 3,
+      "role": "d_lawyer",
+      "content": "E02涉及一台设备的签收，还需要核对签收人和另一台设备的记录。",
+      "topic": "delivery",
+      "refs": [
+        "E02"
+      ],
+      "laws": [],
+      "reply": 2
+    }
+  ],
+  "laws": {},
+  "synthetic": true,
+  "role": "judge",
+  "task": "根据实际庭审记录归纳争议和待核事项。"
+}

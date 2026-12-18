@@ -122,7 +122,7 @@ class HearingTest(unittest.TestCase):
         self.assertTrue(all(x["ref"] == "E01" for x in t))
 
     def test_argument_can_trigger_but_not_prove(self):
-        c = loan(d_argument="已经还款，请核对借条和还款流水。")
+        c = loan(d_argument="已经还款，请核对借条和还款流水。", d_argument_state="submitted")
         report = simulate(c)
         self.assertEqual(find(report, "repaid")["state"], "missing")
         self.assertIn("对方提出", find(report, "repaid")["check"])

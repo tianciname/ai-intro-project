@@ -1,0 +1,117 @@
+{
+  "synthetic": true,
+  "topics": {
+    "breach": "是否已完成约定的设备交付？",
+    "loss": "损失是否有材料支持？"
+  },
+  "plaintiff": "约定交付两台设备，目前只见一台的签收信息，请求核对剩余交付。",
+  "defendant": "有一台设备的物流记录，另一台的交付情况需要再核对。",
+  "evidence": [
+    {
+      "id": "E01",
+      "name": "虚构示例合同",
+      "side": "p",
+      "text": "约定五月十日前交付两台设备。",
+      "topics": [
+        "breach"
+      ]
+    },
+    {
+      "id": "E02",
+      "name": "虚构示例物流记录",
+      "side": "d",
+      "text": "五月九日存在一台设备签收信息，签收人身份待核。",
+      "topics": [
+        "breach"
+      ]
+    }
+  ],
+  "laws": {},
+  "history": [
+    {
+      "seq": 1,
+      "role": "judge",
+      "phase": "开庭",
+      "content": "请双方陈述交付情况。",
+      "topic": "breach",
+      "refs": [],
+      "laws": [],
+      "reply": null,
+      "origin": "local",
+      "model": false
+    },
+    {
+      "seq": 2,
+      "role": "p",
+      "phase": "当事人陈述",
+      "content": "目前只看到一台的签收信息。",
+      "topic": null,
+      "refs": [
+        "P"
+      ],
+      "laws": [],
+      "reply": 1,
+      "origin": "human",
+      "model": false
+    },
+    {
+      "seq": 3,
+      "role": "d",
+      "phase": "当事人陈述",
+      "content": "另一台的交付情况还需核对。",
+      "topic": null,
+      "refs": [
+        "D"
+      ],
+      "laws": [],
+      "reply": 2,
+      "origin": "local",
+      "model": false
+    },
+    {
+      "seq": 4,
+      "role": "p_lawyer",
+      "phase": "第 1 轮辩论",
+      "content": "E01约定交付两台，E02尚不能证明两台全部交付。",
+      "topic": "breach",
+      "refs": [
+        "E01",
+        "E02"
+      ],
+      "laws": [],
+      "reply": 3,
+      "origin": "local",
+      "model": false
+    },
+    {
+      "seq": 5,
+      "role": "d_lawyer",
+      "phase": "第 1 轮辩论",
+      "content": "E02涉及一台设备，应进一步核对另一台的运输记录。",
+      "topic": "breach",
+      "refs": [
+        "E02"
+      ],
+      "laws": [],
+      "reply": 4,
+      "origin": "local",
+      "model": false
+    },
+    {
+      "seq": 6,
+      "role": "judge",
+      "phase": "法庭询问",
+      "content": "请双方说明签收人身份以及另一台设备的交付记录。",
+      "topic": "breach",
+      "refs": [
+        "E02"
+      ],
+      "laws": [],
+      "reply": 5,
+      "origin": "local",
+      "model": false
+    }
+  ],
+  "role": "clerk",
+  "action": "record"
+}

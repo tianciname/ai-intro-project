@@ -1,0 +1,49 @@
+{
+  "issues": [
+    {
+      "topic": "delivery",
+      "question": "是否已完成约定的设备交付？",
+      "speeches": [
+        {
+          "seq": 2,
+          "role": "p_lawyer",
+          "content": "E01约定交付两台设备，E02尚不能说明全部设备交付完毕。",
+          "topic": "delivery",
+          "refs": [
+            "E01",
+            "E02"
+          ],
+          "laws": [],
+          "reply": 1
+        },
+        {
+          "seq": 3,
+          "role": "d_lawyer",
+          "content": "E02涉及一台设备的签收，还需要核对签收人和另一台设备的记录。",
+          "topic": "delivery",
+          "refs": [
+            "E02"
+          ],
+          "laws": [],
+          "reply": 2
+        }
+      ]
+    },
+    {
+      "topic": "loss",
+      "question": "损失是否有相应材料支持？",
+      "speeches": []
+    }
+  ],
+  "unassigned": [
+    {
+      "seq": 1,
+      "role": "judge",
+      "content": "请双方说明交付情况。",
+      "topic": null,
+      "refs": [],
+      "laws": [],
+      "reply": null
+    }
+  ]
+}

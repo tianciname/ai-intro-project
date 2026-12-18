@@ -56,7 +56,7 @@ class ProgressRegistryTest(unittest.TestCase):
         data = persistent.snapshot(room, {})
         self.assertEqual(set(data["skills"]), {"court-procedure", "court-judge", "court-lawyer",
                                                "court-party", "court-witness", "court-expert"})
-        self.assertEqual(data["skills"]["court-judge"]["version"], "2026-12-16")
+        self.assertEqual(data["skills"]["court-judge"]["version"], "2026-12-18")
         self.assertEqual(len(data["skills"]["court-lawyer"]["sha256"]), 12)
 
 

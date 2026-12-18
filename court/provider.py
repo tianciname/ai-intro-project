@@ -20,6 +20,9 @@ from .prompts import VERDICT_OUTCOMES, system_prompt
 from .rag import CHUNK_THRESHOLD
 from .research import search_docket
 from .schemas import Input
+from .evidence_policy import public_case, role_case, confirmed_facts
+from .hearing import simulate
+from .skill_tools import prepare_turn
 
 
 ELEMENT_STATUSES = {"satisfied", "unsatisfied", "disputed", "unknown"}
@@ -295,6 +298,9 @@ def material_entry(evidence):
 
 
 def context_for(case, step, history, report, rag_bundle=None, summaries=None, web_results=None):
+    case = role_case(case, step["role"])
+    public = public_case(case)
+    report = simulate(public)
     topics = {f["key"]: f["question"] for f in report["findings"]}
     keys = set(k for f in report["findings"] for k in f["laws"])
     chunks_by_evidence = {}
@@ -308,13 +314,13 @@ def context_for(case, step, history, report, rag_bundle=None, summaries=None, we
     if step["action"] == "source_review":
         return {"庭审任务": step["instruction"], "争点": topics, "条文": {},
                 "材料": [{"编号": e.id, "名称": e.name, "摘要": e.text[:1600]}
-                         for e in case.evidence if e.category == step["role"]],
+                         for e in public.evidence if e.category == step["role"]],
                 "已发表": [{"seq": e["seq"], "role": e["role"], "topic": e["topic"], "content": e["content"]}
                            for e in history if e["role"] == "judge" and e["phase"] == "法庭询问"][-1:]}
     # 每轮只传该案的公开陈述、材料摘录、本方代理意见及已经发表的历史。
     side = step["role"].split("_")[0]
     materials = []
-    for evidence in case.evidence:
+    for evidence in public.evidence:
         entry = material_entry(evidence)
         if len(evidence.text) > CHUNK_THRESHOLD and evidence.id in chunks_by_evidence:
             # 长材料换成摘要加检索片段，避免整段挤占上下文。
@@ -360,6 +366,12 @@ def context_for(case, step, history, report, rag_bundle=None, summaries=None, we
         data["争点相关证据摘录"] = search_docket(case, topics.get(prior_topic, ""), prior_topic)
     if step["action"] == "review":
         data["证据复核摘要"] = [{"争点": f["key"], "依据": f["reason"]} for f in report["findings"]]
+    data["含义待核提示"] = [{"材料编号": f.evidence_id, "提示": "有关原文的语义解释尚未确认或已失效，不得描述为已确认事实。"}
+                            for f in public.interpretations if f.id not in {v.id for v in confirmed_facts(public)}]
+    data["已核对事实解释"] = [{k: f.model_dump(mode="json")[k] for k in ("id", "evidence_id", "quote", "interpretation", "locator_index")} for f in confirmed_facts(public)]
+    preparation = prepare_turn(case, step, history, report)
+    if preparation:
+        data["技能辅助整理"] = preparation
     return data
 
 
@@ -597,6 +609,12 @@ def _turn_event(raw, ctx, history, require_verdict, reasoning, code_steps):
         raise ProviderError("模型回应了不存在的发言，已拦截。")
     points = [naturalize_text(item, materials) for item in clean_points(raw.get("points"), content)]
     event = dict(content=spoken, topic=topic, reply=reply, points=points)
+    facts = raw.get("fact_refs", [])
+    valid_facts = {f["id"] for f in ctx.get("已核对事实解释", [])}
+    if not isinstance(facts, list) or any(not isinstance(f, str) or f not in valid_facts for f in facts):
+        raise ProviderError("引用了未核对、已失效或不在当前案卷的事实解释。")
+    if facts:
+        event["fact_refs"] = list(dict.fromkeys(facts))
     basis = raw.get("basis", "")
     if isinstance(basis, str) and basis.strip() and len(basis) <= 600:
         event["analysis_summary"] = naturalize_text(basis.strip(), materials)

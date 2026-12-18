@@ -7,6 +7,8 @@ from .law import LAWS, applicable
 from .model import Strategist
 from .reading import Issue, excerpt, extract_dates, issues_for
 from .schemas import Docket
+from .evidence_policy import public_case
+from .evidence.provenance import independent_groups as _independent_groups
 
 ROLES = {"judge": "法官", "clerk": "书记员", "p": "原告", "d": "被告",
          "p_lawyer": "原告律师", "d_lawyer": "被告律师"}
@@ -26,14 +28,6 @@ def label(items):
 def other(side):
     return "d" if side == "p" else "p"
 
-
-def _independent_groups(items):
-    """按 source_group 对同源材料去重，未填写 source_group 时按证据 ID 独立计数。"""
-    groups = {}
-    for e in items:
-        key = e.source_group.strip() or e.id
-        groups.setdefault(key, []).append(e)
-    return groups
 
 
 def score_issue(issue: Issue, state: str) -> dict:
@@ -101,7 +95,7 @@ def score_issue(issue: Issue, state: str) -> dict:
 
     # 3. 争点关联度（材料关键词命中 + 陈述呼应）
     cue_hits = sum(1 for grp in pro_groups.values() if any(re.search(issue.spec.cues, e.name + e.text) for e in grp))
-    ack_bonus = 15 if issue.ack_status == "confirmed" else (10 if issue.acknowledgment else 0)
+    ack_bonus = 15 if issue.ack_status == "confirmed" else 0
     relevance = round(70 * (cue_hits / ind_pro) + (20 if issue.spec.owner in issue.quotes else 0) + ack_bonus)
     relevance = min(100, relevance)
 
@@ -409,6 +403,7 @@ class Judge:
 
 
 def simulate(case: Docket):
+    case = public_case(case)
     book = Clerk()
     judge = Judge()
     strategist = Strategist(case.use_model)
