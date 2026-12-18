@@ -134,6 +134,22 @@ def overview(request: Request):
     return {"account": user, "counts": counts, "documents": documents}
 
 
+@router.get("/documents")
+def documents(request: Request):
+    """当前账号资料空间中的全部材料（含所属案件与证据编号）。"""
+    user = current_user(request)
+    with database() as db:
+        rows = db.execute("""
+            SELECT m.id, m.filename, m.media_type, m.evidence_code, m.version,
+                   c.id AS case_id, c.docket->>'title' AS case_title
+            FROM court_materials m JOIN court_cases c ON c.id=m.case_id
+            WHERE c.owner_id=%s
+            ORDER BY c.updated_at DESC, m.filename
+            LIMIT 200
+        """, (user["id"],)).fetchall()
+    return {"documents": rows}
+
+
 @router.post("/logout")
 def logout(request: Request, response: Response):
     token = request.cookies.get(COOKIE)

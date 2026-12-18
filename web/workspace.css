@@ -1390,3 +1390,45 @@ button.hero-demo-link:hover { background: transparent; border-color: #cfd9ff; co
   .doc-space-head { flex-direction: column; }
   .account-profile { flex-wrap: wrap; }
 }
+
+/* ============ 2026-12 对话引用资料库文档与资料空间上传 ============ */
+.composer-refs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.composer-refs[hidden] { display: none; }
+.composer-ref-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 4px 2px 9px; border: 1px solid #d6ddf8; border-radius: 999px; background: #f2f5ff; color: #3344a3; font-size: .78rem; font-weight: 600; }
+.composer-ref-chip .ref-remove { display: inline-grid; place-items: center; width: 19px; height: 19px; min-height: 0; padding: 0; border: 0; border-radius: 50%; background: #e0e6fb; color: #4d5bb3; font-size: .8rem; line-height: 1; cursor: pointer; }
+.composer-ref-chip .ref-remove:hover { background: #cfd8f8; color: #273583; }
+
+.app-dialog.library-dialog { max-width: min(94vw, 700px); }
+.library-card { padding: 0; overflow: hidden; display: flex; flex-direction: column; max-height: 88dvh; }
+.library-dialog-body { flex: 1; min-height: 0; overflow: auto; padding: 18px 26px 20px; display: grid; gap: 14px; }
+.library-dialog-body .doc-library { margin-top: 0; }
+.library-dialog-body .doc-library > p { margin: 0 0 8px; font-size: .8rem; line-height: 1.65; }
+.library-dialog-body .doc-empty { text-align: left; }
+.library-dialog-body .doc-empty p { margin: 0; }
+.picker-doc-row { padding: 10px 12px; }
+.picker-doc-row button { flex: none; min-height: 30px; padding: .2rem .72rem; font-size: .77rem; }
+.library-extra { padding: 10px 12px; border: 1px solid #e3e8f4; border-radius: 12px; background: #fafbff; }
+.library-extra summary { cursor: pointer; font-size: .83rem; font-weight: 650; color: #34405f; }
+.library-extra > p { margin: 6px 0 8px; font-size: .78rem; line-height: 1.65; }
+.library-extra .doc-list { margin-top: 8px; }
+.library-extra .doc-row { padding: 8px 10px; }
+.library-extra .doc-copy strong { font-size: .79rem; }
+.library-extra .doc-copy small { font-size: .7rem; }
+.library-extra .tag { flex: none; font-size: .68rem; }
+
+.doc-upload-card { margin-top: 12px; padding: 15px 16px; border: 1px solid #e3e8f3; border-radius: 14px; background: #fff; }
+.doc-upload-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 7px; }
+.doc-upload-head h3 { margin: 0; font-size: .92rem; color: #1e2840; }
+.doc-upload-card form { gap: 9px; }
+.doc-upload-card form > button.primary { align-self: flex-start; margin-top: 1px; min-height: 34px; padding: .32rem .95rem; font-size: .82rem; }
+.doc-upload-fields { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 9px; }
+.doc-upload-fields label { font-size: .78rem; }
+.doc-upload-fields select, .doc-upload-fields input[type="file"] { min-height: 36px; padding: 5px 8px; font-size: .8rem; }
+.doc-upload-card > p, .doc-upload-card form > p { margin: 0; font-size: .78rem; line-height: 1.65; }
+.doc-upload-card > .actions { margin-top: 8px; }
+
+@media (max-width: 640px) {
+  .library-dialog-body { padding: 14px 16px 16px; }
+  .doc-upload-fields { grid-template-columns: 1fr; }
+  .composer-ref-chip { font-size: .74rem; }
+}

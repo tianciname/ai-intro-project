@@ -434,8 +434,8 @@ function openGuideDialog() {
       summary: "在工作台点击「新建案件」，填写案由、关键事实发生日、主要立场与双方陈述；也可直接选择「示例案卷」创建演示案件。",
       note: "关键事实发生日用于匹配法条版本；主要立场仅用于归整双方陈述。"},
     {title: "整理案卷材料",
-      summary: "进入案件后，在右侧「材料」栏上传图片、音频、PDF、CSV、TXT 等文件，并在「证据」栏登记证明目的、争点与核验状态。",
-      note: "材料随账号归集到个人文档空间，可在左下角账号卡中统一查看。"},
+      summary: "进入案件后，在右侧「材料」栏上传图片、音频、PDF、CSV、TXT 等文件，并在「证据」栏登记证明目的、争点与核验状态；也可在左下角「账号与资料空间」选择案件后直接上传。",
+      note: "材料随账号归集到个人文档空间。在所属案件中登记为证据后，可在对话输入区点「从资料库选择文档」直接引用。"},
     {title: "选择角色开始对话",
       summary: "点击「＋ 新对话」，选择你扮演的法庭角色，其余角色由 AI 自动演绎；庭审会推进到轮到你发言或宣判时暂停。",
       note: "可选角色：审判长、原告、被告、双方代理人、证人、专家辅助人，或全部由 AI 演绎。"},
@@ -444,7 +444,7 @@ function openGuideDialog() {
       note: "左侧对话树按角色分组；进入分支后可查看「对话对比」，核对各争点判断与依据的变化。"},
   ];
   const notes = [
-    ["材料引用", "发言时可引用案卷材料；图片、音频、PDF、表格与文本材料均支持定位预览。"],
+    ["材料引用", "轮到你发言时，点击输入区下方「从资料库选择文档」，选择本案已登记的证据即可插入《材料名称》并附带材料卡片。"],
     ["分析与检索", "支持代码分析（如核对 CSV 流水）、法条检索、类案检索与证据力评估。"],
     ["账号与资料空间", "登录后案卷、对话与材料关联保存；个人文档空间为本地演示联动，无需第三方应用授权。"],
   ];
@@ -477,6 +477,130 @@ function openGuideDialog() {
   return dialog;
 }
 
+function citationText(name) {
+  return "《" + String(name || "").replace(/^《|》$/g, "").trim() + "》";
+}
+function addSpeechCitation(input, name) {
+  const citation = citationText(name);
+  if (!citation || citation === "《》" || input.value.includes(citation)) return;
+  const start = typeof input.selectionStart === "number" ? input.selectionStart : input.value.length;
+  const end = typeof input.selectionEnd === "number" ? input.selectionEnd : start;
+  const before = input.value.slice(0, start);
+  const after = input.value.slice(end);
+  const spacer = before && !/[\s，。；：、！？,.;:!?]$/.test(before) ? " " : "";
+  input.value = before + spacer + citation + after;
+  const position = (before + spacer + citation).length;
+  input.focus();
+  input.setSelectionRange(position, position);
+}
+function removeSpeechCitation(input, name) {
+  const citation = citationText(name);
+  if (!citation || citation === "《》") return;
+  input.value = input.value.split(citation).join("")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+([，。；：、！？,.;:!?])/g, "$1")
+    .trim();
+}
+async function openLibraryDialog({run, input, selectedRefs, onChange}) {
+  const data = await api("/api/account/documents").catch(() => ({documents: []}));
+  const allDocs = Array.isArray(data.documents) ? data.documents : [];
+  const docket = run.docket || {};
+  const evidenceById = new Map((docket.evidence || []).map(item => [item.id, item]));
+  const currentDocs = allDocs.filter(doc => doc.case_id === state.case?.id);
+  const available = currentDocs.filter(doc => doc.evidence_code && evidenceById.has(doc.evidence_code));
+  const pending = currentDocs.filter(doc => !doc.evidence_code);
+  const later = currentDocs.filter(doc => doc.evidence_code && !evidenceById.has(doc.evidence_code));
+  const otherCount = allDocs.filter(doc => doc.case_id !== state.case?.id).length;
+  const list = el("div", {class: "doc-list library-picker-list"});
+  const summary = el("span", {class: "section-note"});
+  let dialog;
+  const goMaterials = () => {
+    dialog?.close();
+    state.sideTab = "proofs";
+    setSidebar(true);
+    const aside = document.querySelector(".case-sidebar");
+    if (aside) drawSidebar(aside);
+  };
+  const drawAvailable = () => {
+    summary.textContent = available.length ? "已引用 " + selectedRefs.size + " / " + available.length + " 份" : "";
+    if (!available.length) {
+      list.replaceChildren(el("div", {class: "doc-empty"},
+        text("本案材料中还没有已登记为证据的文档。请先在右侧「材料」栏上传文件并点击「登记为证据」，完成后即可在对话中引用。", "muted")));
+      return;
+    }
+    list.replaceChildren(...available.map(doc => {
+      const evidence = evidenceById.get(doc.evidence_code);
+      const active = selectedRefs.has(evidence.id);
+      const kind = fileKindLabel(doc.media_type, doc.filename || "");
+      const pick = el("button", {type: "button", class: active ? "secondary compact" : "primary compact"},
+        active ? "已引用" : "引用");
+      pick.addEventListener("click", handler(async () => {
+        if (selectedRefs.has(evidence.id)) {
+          selectedRefs.delete(evidence.id);
+          removeSpeechCitation(input, evidence.name);
+        } else {
+          selectedRefs.add(evidence.id);
+          addSpeechCitation(input, evidence.name);
+        }
+        onChange();
+        drawAvailable();
+      }));
+      const sub = doc.evidence_code + " · " +
+        (evidence.name && evidence.name !== doc.filename ? evidence.name : "已登记为本案证据");
+      return el("div", {class: "doc-row picker-doc-row"},
+        el("span", {class: "doc-kind", "data-kind": kind}, kind),
+        el("div", {class: "doc-copy"},
+          el("strong", {title: doc.filename || ""}, doc.filename || evidence.name),
+          el("small", {title: sub}, sub)),
+        pick);
+    }));
+  };
+  const extra = [];
+  if (pending.length) {
+    extra.push(el("details", {class: "library-extra"},
+      el("summary", {}, "本案待登记材料（" + pending.length + " 份）"),
+      text("以下文件已在资料空间中，但尚未登记为证据。请在右侧「材料」栏点击「登记为证据」后再引用。", "muted"),
+      el("div", {class: "doc-list"}, ...pending.map(doc => el("div", {class: "doc-row picker-doc-row readonly"},
+        el("span", {class: "doc-kind", "data-kind": fileKindLabel(doc.media_type, doc.filename)}, fileKindLabel(doc.media_type, doc.filename)),
+        el("div", {class: "doc-copy"}, el("strong", {}, doc.filename || "未命名材料"),
+          el("small", {}, "尚未登记为本案证据")),
+        tag("待登记", "amber"))))));
+  }
+  if (later.length) {
+    extra.push(el("details", {class: "library-extra"},
+      el("summary", {}, "开庭后新增的本案材料（" + later.length + " 份）"),
+      text("这些材料在本次对话开庭时尚未登记。可在右侧「材料」栏使用「补交并分支」加入当前对话，或新开一段对话。", "muted"),
+      el("div", {class: "doc-list"}, ...later.map(doc => el("div", {class: "doc-row picker-doc-row readonly"},
+        el("span", {class: "doc-kind", "data-kind": fileKindLabel(doc.media_type, doc.filename)}, fileKindLabel(doc.media_type, doc.filename)),
+        el("div", {class: "doc-copy"}, el("strong", {}, doc.filename || "未命名材料"),
+          el("small", {}, doc.evidence_code + " · " + (evidenceById.get(doc.evidence_code)?.name || "尚未纳入本对话"))),
+        tag("未纳入本对话", "amber"))))));
+  }
+  const pickerBody = el("div", {class: "library-dialog-body"},
+    el("section", {class: "doc-library"},
+      el("div", {class: "doc-library-head"}, el("h3", {}, "本对话可引用的文档"), summary),
+      text("以下为本案已登记为证据的材料。点击「引用」后，会在发言中插入《材料名称》，并把材料卡片随发言一起保存。", "muted"),
+      list),
+    ...extra,
+    otherCount ? el("p", {class: "field-hint"},
+      "你的资料空间另有 " + otherCount + " 份其他案件的材料，可在左下角「账号与资料空间」查看；跨案材料需先上传或补交到本案后才能引用。") : null);
+  drawAvailable();
+  dialog = showDialog("library-dialog",
+    el("div", {class: "dialog-card wide-dialog library-card"},
+      el("header", {class: "dialog-head"},
+        el("span", {class: "eyebrow"}, "资料空间"),
+        el("h2", {}, "从资料库选择文档"),
+        text("仅显示当前对话可引用的已登记材料；引用会随你的发言保存为材料卡片。", "muted")),
+      pickerBody,
+      el("footer", {class: "dialog-foot"},
+        el("span", {class: "dialog-foot-note"}, "上传或登记新材料请前往右侧「材料」栏，或在「账号与资料空间」上传。"),
+        el("div", {class: "dialog-actions"},
+          button("前往案卷材料", goMaterials, "secondary"),
+          button("完成", () => dialog.close(), "primary")))));
+  dialog.addEventListener("close", () => input.focus());
+  return dialog;
+}
+
 async function openAccountDialog() {
   const body = el("div", {class: "account-dialog-body"}, text("正在载入账号资料…", "muted"));
   const closeBtn = el("button", {type: "button", class: "secondary"}, "关闭");
@@ -486,7 +610,7 @@ async function openAccountDialog() {
       el("header", {class: "dialog-head"},
         el("span", {class: "eyebrow"}, "账号"),
         el("h2", {}, "账号与资料空间"),
-        text("管理当前账号，并查看随账号归集的案卷材料。", "muted")),
+        text("管理当前账号、上传资料，并查看随账号归集的案卷材料。", "muted")),
       body,
       el("footer", {class: "dialog-foot"},
         el("span", {class: "dialog-foot-note"}, "资料空间为本地演示联动，不读取第三方账号。"),
@@ -495,7 +619,10 @@ async function openAccountDialog() {
   guideBtn.addEventListener("click", () => { dialog.close(); openGuideDialog(); });
   try {
     if (!state.user) throw new Error("请先登录账号。");
-    const overview = await api("/api/account/overview");
+    const [overview, caseList] = await Promise.all([
+      api("/api/account/overview"),
+      api("/api/cases").catch(() => []),
+    ]);
     state.overview = overview;
     const email = overview.account?.email || state.user.email || "";
     const initial = (email || "我").slice(0, 1).toUpperCase();
@@ -523,9 +650,40 @@ async function openAccountDialog() {
       el("div", {class: "doc-space-head"},
         el("div", {class: "doc-space-copy"},
           el("div", {class: "doc-space-title"}, el("h3", {}, "个人文档空间"), tag("演示联动", "green")),
-          text("无需连接第三方文档应用：登录账号后，本人各案卷中的材料统一归集于此，可直接查看并按案件打开。", "muted"))),
+          text("无需连接第三方文档应用：登录账号后，本人各案卷中的材料统一归集于此；可在下方直接上传，或进入案件后在右侧「材料」栏管理。", "muted"))),
       el("div", {class: "doc-space-stats"},
         metric(counts.cases, "案件"), metric(counts.runs, "对话"), metric(counts.materials, "已归集材料")));
+    const uploadSection = el("section", {class: "doc-upload-card"});
+    if (Array.isArray(caseList) && caseList.length) {
+      const defaultCase = state.case?.id && caseList.some(item => item.id === state.case.id) ?
+        state.case.id : caseList[0].id;
+      const uploadForm = form("上传到资料空间", async data => {
+        const file = data.get("file");
+        const caseId = String(data.get("case_id") || "");
+        if (!file?.size) throw new Error("请先选择要上传的文件。");
+        if (!caseId) throw new Error("请选择文件所属的案件。");
+        await api("/api/cases/" + caseId + "/materials?name=" + encodeURIComponent(file.name), {method: "POST", file});
+        dialog.close();
+        await openAccountDialog();
+        showNotice("已上传《" + file.name + "》到资料空间；在所属案件右侧「材料」栏登记为证据后，可在对话中直接引用。");
+      },
+        el("div", {class: "doc-upload-fields"},
+          label("保存到案件", select("case_id", caseList.map(item => [item.id, item.title]), defaultCase)),
+          label("选择文件（图片 / PDF / CSV / 文本 / 音视频）",
+            el("input", {name: "file", type: "file",
+              accept: ".jpg,.jpeg,.png,.webp,.bmp,.pdf,.csv,.txt,.mp3,.wav,.m4a,.mp4,.webm"}))),
+        text("上传后的材料按账号归集到资料空间；在所属案件右侧「材料」栏登记为证据后，可在对话输入区「从资料库选择文档」直接引用。", "muted"));
+      uploadSection.append(
+        el("div", {class: "doc-upload-head"},
+          el("h3", {}, "上传资料"),
+          el("span", {class: "section-note"}, "归入所选案件并同步到资料空间")),
+        uploadForm);
+    } else {
+      uploadSection.append(
+        el("div", {class: "doc-upload-head"}, el("h3", {}, "上传资料"), tag("需先建立案件", "amber")),
+        text("材料按案件保存。请先新建案件，再返回此处上传文件；上传后会同步出现在资料空间。", "muted"),
+        actions(button("＋ 新建案件", () => { dialog.close(); showCaseForm(); }, "primary")));
+    }
     const docRows = docs.map(doc => {
       const kind = fileKindLabel(doc.media_type, doc.filename);
       const openBtn = el("button", {type: "button", class: "secondary compact"}, "打开案件");
@@ -533,23 +691,24 @@ async function openAccountDialog() {
         dialog.close();
         await openCase(doc.case_id);
       }));
+      const status = doc.evidence_code ? doc.evidence_code + " · " : "待登记证据 · ";
       return el("div", {class: "doc-row"},
         el("span", {class: "doc-kind", "data-kind": kind}, kind),
         el("div", {class: "doc-copy"},
           el("strong", {title: doc.filename || ""}, doc.filename || "未命名材料"),
-          el("small", {}, (doc.evidence_code ? doc.evidence_code + " · " : "") + (doc.case_title || "未命名案件"))),
+          el("small", {}, status + (doc.case_title || "未命名案件"))),
         openBtn);
     });
     const library = el("section", {class: "doc-library"},
       el("div", {class: "doc-library-head"},
-        el("h3", {}, "最近归集的材料"),
+        el("h3", {}, "资料空间中的材料"),
         el("span", {class: "section-note"}, docs.length ? "显示最近 " + docs.length + " 份" : "")),
       docs.length ? el("div", {class: "doc-list"}, ...docRows) :
-        el("div", {class: "doc-empty"}, text("尚未归集材料。进入任一案件后，可在右侧「材料」栏上传。", "muted")));
+        el("div", {class: "doc-empty"}, text("尚未归集材料。可在上方选择案件并上传文件。", "muted")));
     if ((counts.materials || 0) > docs.length) {
       library.append(el("p", {class: "field-hint"}, "完整材料可在对应案件右侧「材料」栏查看。"));
     }
-    body.replaceChildren(profile, spaceCard, library);
+    body.replaceChildren(profile, spaceCard, uploadSection, library);
   } catch (error) {
     body.replaceChildren(el("div", {class: "doc-empty"}, text(error.message, "muted")));
   }
@@ -1222,14 +1381,33 @@ function renderComposer(run) {
     const input = area("speech", "", 3000, placeholderForRole(active));
     input.className = "composer-input";
     const original = active === "p" ? (run.docket.plaintiff || "") : active === "d" ? (run.docket.defendant || "") : "";
-    const submit = form("发送", data => submitMove(run, String(data.get("speech") || ""), {autoContinue: true}), input);
+    const selectedRefs = new Set();
+    const refsBox = el("div", {class: "composer-refs", hidden: ""});
+    const drawRefs = () => {
+      const items = [...selectedRefs].map(id => (run.docket?.evidence || []).find(item => item.id === id)).filter(Boolean);
+      refsBox.hidden = !items.length;
+      refsBox.replaceChildren(...items.map(item => {
+        const remove = el("button", {type: "button", class: "ref-remove", "aria-label": "移除引用《" + item.name + "》"}, "×");
+        remove.addEventListener("click", handler(async () => {
+          selectedRefs.delete(item.id);
+          removeSpeechCitation(input, item.name);
+          drawRefs();
+        }));
+        return el("span", {class: "composer-ref-chip"}, "《" + item.name + "》", remove);
+      }));
+    };
+    const submit = form("发送", data => submitMove(run, String(data.get("speech") || ""), {
+      autoContinue: true, refs: [...selectedRefs],
+    }), input);
     submit.className = "composer-form";
     wrap.append(el("div", {class: "composer-turn"},
       el("div", {class: "composer-status"},
         tag("轮到你 · " + role, "green"),
         el("span", {class: "muted"}, run.next.phase + (run.next.instruction ? " · " + humanizeText(run.next.instruction, run.docket) : ""))),
+      refsBox,
       submit,
       el("div", {class: "composer-actions"},
+        button("从资料库选择文档", () => openLibraryDialog({run, input, selectedRefs, onChange: drawRefs}), "secondary"),
         original ? anchorButton("填入案卷中的原陈述", () => {
           input.value = original.slice(0, 3000);
           input.focus();
@@ -1839,7 +2017,7 @@ async function pauseHearing(job) {
   try { await post(caseUrl() + "/runs/" + job.id + "/cancel", {}); } catch {}
   if (state.automation === job && state.run?.id === job.id) renderRun(state.run);
 }
-async function submitMove(run, speech, {autoContinue = true} = {}) {
+async function submitMove(run, speech, {autoContinue = true, refs = []} = {}) {
   if (run.waiting && !speech.trim()) throw new Error("请先填写你想说的话。");
   const pending = main.querySelector(".run-waiting");
   if (pending) {
@@ -1847,7 +2025,9 @@ async function submitMove(run, speech, {autoContinue = true} = {}) {
     pending.textContent = run.waiting ? "正在保存你的发言…" : "正在生成下一条发言…";
   }
   try {
-    const updated = await post(caseUrl() + "/runs/" + run.id + "/advance", {revision: run.revision, speech});
+    const updated = await post(caseUrl() + "/runs/" + run.id + "/advance", {
+      revision: run.revision, speech, refs: Array.isArray(refs) ? refs : [],
+    });
     await refreshCase();
     if (state.run?.id !== run.id) return;
     renderRun(updated);

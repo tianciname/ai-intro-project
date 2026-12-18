@@ -175,6 +175,39 @@ class WorkspaceAcceptance(unittest.TestCase):
         self.assertEqual(data["counts"]["cases"], 1)
         self.assertGreaterEqual(data["counts"]["materials"], 1)
         self.assertEqual(data["documents"][0]["filename"], "check.csv")
+        library = self.client.get("/api/account/documents")
+        self.assertEqual(library.status_code, 200, library.text)
+        docs = library.json()["documents"]
+        self.assertEqual(docs[0]["filename"], "check.csv")
+        self.assertIsNone(docs[0]["evidence_code"])
+        self.assertEqual(docs[0]["case_id"], self.base.rsplit("/", 1)[-1])
+
+    def test_human_turn_can_cite_registered_material_by_ref(self):
+        uploaded = self.client.post(self.base + "/materials?name=receipt.txt", headers=HEADERS,
+                                    content=b"receipt for 1000 yuan")
+        self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        material = uploaded.json()["id"]
+        self.post(f"{self.base}/materials/{material}/confirm", {
+            "id": "E01", "name": "转账凭证", "side": "p", "text": "凭证显示已转账一千元。",
+            "topics": ["delivery"], "status": "checked",
+        })
+        library = self.client.get("/api/account/documents").json()["documents"]
+        self.assertEqual(library[0]["evidence_code"], "E01")
+        run = self.post(self.base + "/runs", {"rounds": 1}, 201)
+        path = f"{self.base}/runs/{run['id']}"
+        while not run["waiting"] and not run["result"]:
+            run = self.post(path + "/advance", {"revision": run["revision"]})
+        self.assertTrue(run["waiting"], run)
+        self.post(path + "/advance", {
+            "revision": run["revision"], "speech": "依据《虚构材料》发言。", "refs": ["E99"],
+        }, 422)
+        self.assertEqual(self.client.get(path).json()["revision"], run["revision"])
+        updated = self.post(path + "/advance", {
+            "revision": run["revision"], "speech": "依据《转账凭证》主张已交付借款。", "refs": ["E01"],
+        })
+        human_events = [event for event in updated["events"] if event.get("origin") == "human"]
+        self.assertTrue(human_events)
+        self.assertIn("E01", human_events[-1]["refs"])
 
     def test_practice_library_and_followup(self):
         cases = self.client.get("/api/cases/practice").json()
