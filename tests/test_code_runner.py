@@ -123,27 +123,24 @@ class CodeRunnerTest(unittest.TestCase):
         self.assertEqual(result["status"], "cancelled")
         self.assertLess(elapsed, 4)
 
-    def test_timeout_kills_child_process_tree(self):
+    def test_timeout_stops_runaway_code_and_blocks_child_process(self):
         with tempfile.TemporaryDirectory() as tmp:
             pidfile = Path(tmp) / "child.pid"
             code = (
                 "import subprocess, sys, time\n"
-                "child = subprocess.Popen([sys.executable, '-c', "
+                "subprocess.Popen([sys.executable, '-c', "
                 "\"import os, time; open(r'%s', 'w').write(str(os.getpid())); time.sleep(30)\"])\n"
                 "time.sleep(30)\n"
             ) % pidfile.as_posix()
             started = time.monotonic()
             result = run_python(code, {}, timeout=1)
             elapsed = time.monotonic() - started
-            self.assertEqual(result["status"], "timeout", result)
-            self.assertLess(elapsed, 5)
-            deadline = time.monotonic() + 2
-            while not pidfile.exists() and time.monotonic() < deadline:
-                time.sleep(0.05)
-            if pidfile.exists():
-                pid = pidfile.read_text(encoding="utf-8").strip()
-                time.sleep(0.2)
-                self.assertFalse(self._process_alive(pid), f"子进程 {pid} 未被清理")
+            self.assertEqual(result["status"], "error", result)
+            self.assertIn("不允许启动子进程", result["stderr"])
+            self.assertFalse(pidfile.exists())
+            timeout_result = run_python("import time\ntime.sleep(30)\n", {}, timeout=1)
+            self.assertEqual(timeout_result["status"], "timeout", timeout_result)
+            self.assertLess(time.monotonic() - started, 6)
 
     @staticmethod
     def _process_alive(pid):

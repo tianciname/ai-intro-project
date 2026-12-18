@@ -14,7 +14,11 @@ ROLES_PATH = Path(__file__).resolve().parents[1] / "data" / "roles.json"
 BASELINE_PATH = Path(__file__).resolve().parents[1] / "data" / "prompt_baseline.json"
 SKILLS_ROOT = Path(__file__).resolve().parents[1] / "skills"
 SKILL_PATH = SKILLS_ROOT / "court-procedure" / "SKILL.md"
-ROLE_SKILL_NAMES = {"judge": "court-judge", "p_lawyer": "court-lawyer", "d_lawyer": "court-lawyer"}
+ROLE_SKILL_NAMES = {
+    "judge": "court-judge", "p_lawyer": "court-lawyer", "d_lawyer": "court-lawyer",
+    "p": "court-party", "d": "court-party", "witness": "court-witness", "expert": "court-expert",
+}
+ROLE_SKILL_ORDER = ("court-procedure", "court-judge", "court-lawyer", "court-party", "court-witness", "court-expert")
 ROLE_SKILL_ACTIONS = {"judge": {"open", "ask", "supplement", "review"},
                       "court-lawyer": {"debate"}}
 
@@ -102,7 +106,7 @@ def role_skill(role):
 def skill_versions():
     """写入庭审快照的 Skill 版本与内容散列，便于复核当时生效的规则。"""
     result = {}
-    for name in ("court-procedure", "court-judge", "court-lawyer"):
+    for name in ROLE_SKILL_ORDER:
         skill = _skill_file(name)
         result[name] = {"version": skill["meta"].get("version", ""),
                         "sha256": skill["sha256"][:12]}
@@ -141,6 +145,25 @@ def role_skill_prompt(role, action):
         names = (LAWYER_FINAL_SECTIONS if action == "final" else LAWYER_SECTIONS)
         names = (side,) + names
         label = "律师专业 Skill（" + side + "）"
+    elif role in ("p", "d"):
+        side = "原告" if role == "p" else "被告"
+        if action == "statement":
+            names = (side + "陈述", "职责与边界", "禁止事项", "自我检查")
+        elif action in ("present", "challenge"):
+            names = (side + "陈述", "举证与质证", "职责与边界", "禁止事项", "自我检查")
+        elif action == "answer":
+            names = (side + "陈述", "回答法庭发问", "职责与边界", "禁止事项", "自我检查")
+        elif action == "final":
+            names = (side + "陈述", "最后陈述", "职责与边界", "禁止事项", "自我检查")
+        else:
+            names = ("职责与边界", side + "陈述", "禁止事项", "自我检查")
+        label = "当事人专业 Skill（" + side + "）"
+    elif role == "witness":
+        names = ("职责与边界", "身份与作证义务", "陈述与接受询问", "禁止事项", "自我检查")
+        label = "证人专业 Skill"
+    elif role == "expert":
+        names = ("职责与边界", "专家意见边界", "鉴定意见说明", "接受询问", "禁止事项", "自我检查")
+        label = "专家辅助人专业 Skill"
     else:
         return ""
     parts = []
@@ -264,33 +287,37 @@ def validate():
 
 
 def _role_skill_problems():
-    """法官、律师专属 Skill 必须覆盖各自会出现的动作，并声明可解析的小节。"""
+    """每个角色都必须有专属 Skill，且声明的适用角色、动作与小节和回合表一致。"""
     problems = []
-    schedule_steps = schedule(1, ("witness", "expert"))
-    for role in ("judge", "p_lawyer", "d_lawyer"):
-        skill = role_skill(role)
+    schedule_steps = schedule(2, ("witness", "expert"))
+    by_skill = {}
+    for role, name in ROLE_SKILL_NAMES.items():
+        by_skill.setdefault(name, []).append(role)
+    for name, roles in by_skill.items():
+        skill = _skill_file(name)
         if not skill["body"]:
-            problems.append("缺少角色 Skill：" + ROLE_SKILL_NAMES[role])
+            problems.append("缺少角色 Skill：" + name)
             continue
         meta = skill["meta"]
         for key in ("name", "version", "applies_to", "allowed_actions", "required_sections"):
             if not meta.get(key):
-                problems.append(ROLE_SKILL_NAMES[role] + " 缺少声明：" + key)
-        actual = sorted({step["action"] for step in schedule_steps if step["role"] == role})
+                problems.append(name + " 缺少声明：" + key)
+        applies = {item.strip() for item in meta.get("applies_to", "").split(",") if item.strip()}
+        if applies != set(roles):
+            problems.append(name + " 的适用角色与映射不一致：" +
+                            "，".join(sorted(applies ^ set(roles))))
         declared = sorted({item.strip() for item in meta.get("allowed_actions", "").split(",") if item.strip()})
-        if declared != actual:
-            problems.append(ROLE_SKILL_NAMES[role] + " 声明的动作与回合表不一致：" +
-                            "，".join(sorted(set(declared) ^ set(actual))))
+        actual_by_role = {
+            role: sorted({step["action"] for step in schedule_steps if step["role"] == role})
+            for role in roles
+        }
+        for role, actual in actual_by_role.items():
+            if declared != actual:
+                problems.append(name + " 对角色 " + role + " 声明的动作与回合表不一致：" +
+                                "，".join(sorted(set(declared) ^ set(actual))))
         for section in (item.strip() for item in meta.get("required_sections", "").split(",")):
             if section and not _find_section(skill["sections"], section):
-                problems.append(ROLE_SKILL_NAMES[role] + " 缺少必需小节：" + section)
-    judge_applies = role_skill("judge")["meta"].get("applies_to", "")
-    if judge_applies and judge_applies != "judge":
-        problems.append("court-judge 只能适用于 judge：" + judge_applies)
-    lawyer_applies = {item.strip() for item in role_skill("p_lawyer")["meta"].get("applies_to", "").split(",")
-                      if item.strip()}
-    if lawyer_applies and lawyer_applies != {"p_lawyer", "d_lawyer"}:
-        problems.append("court-lawyer 必须同时适用于 p_lawyer、d_lawyer：" + "，".join(sorted(lawyer_applies)))
+                problems.append(name + " 缺少必需小节：" + section)
     return problems
 
 

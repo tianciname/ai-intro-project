@@ -1,0 +1,127 @@
+{
+  "package_name": "tingsong-rag-delta-pack",
+  "package_version": "1.2.0",
+  "target_project": "ai-intro-project-main (听讼 · 交互式模拟法庭)",
+  "non_invasive": true,
+  "collected_at": "2026-12-18",
+  "sources": [
+    {
+      "title": "民法典",
+      "full_name": "中华人民共和国民法典",
+      "code_prefix": "C",
+      "effective_from": "2021-01-01",
+      "authority_level": "法律",
+      "official_url": "https://www.stats.gov.cn/gk/tjfg/xgfxfg/202503/t20250312_1958939.html",
+      "notes": "补充总则无效可撤销、诉讼时效、人格权停止侵害不适用时效、合同成立生效、格式条款与法定无效免责条款、抗辩权、代位权、债的终止、第三人原因违约、解除权与通知、清偿抵充、法定抵销、违约与定金、买卖、借款、保证期间与追偿、租赁、承揽、委托、不当得利、夫妻共同债务与网络侵权核心条文。"
+    },
+    {
+      "title": "民间借贷司法解释",
+      "full_name": "最高人民法院关于审理民间借贷案件适用法律若干问题的规定（2020 年第二次修正）",
+      "code_prefix": "L",
+      "effective_from": "2021-01-01",
+      "authority_level": "司法解释",
+      "official_url": "https://cicc.court.gov.cn/html/1/380/385/12844.html",
+      "notes": "按 2020 年第二次修正后条文序号补充民间借贷范围、自然人借款交付成立要件、企业与内部借贷效力、虚假借贷诉讼审查、签字未表明保证人、网贷平台担保、法定代表人借款、让与担保转换、砍头息、复利上限、多层费用合并上限及提前还款规则。"
+    },
+    {
+      "title": "著作权法",
+      "full_name": "中华人民共和国著作权法（2020 年修正）",
+      "code_prefix": "A",
+      "effective_from": "2021-06-01",
+      "authority_level": "法律",
+      "official_url": "https://wb.flk.npc.gov.cn/flfg/PDF/3d00c03d87cf4863878081a3e1b54638.pdf",
+      "notes": "按 2020 年第三次修正（2021-06-01 施行）条文序号补充合作作品、演绎作品、委托作品、职务作品、原件所有权转移与著作权分离、权利转让书面合同及诉前保全。"
+    },
+    {
+      "title": "合同编通则司法解释",
+      "full_name": "最高人民法院关于适用〈中华人民共和国民法典〉合同编通则若干问题的解释（法释〔2023〕13号）",
+      "code_prefix": "HT",
+      "effective_from": "2023-12-05",
+      "authority_level": "司法解释",
+      "official_url": "https://www.court.gov.cn/fabu-xiangqing-417181.html",
+      "notes": "补充合同条款解释、交易习惯举证、合同成立要件、格式条款提示说明义务、法定抵销效力与抵销顺序、可得利益损失与可预见性/减损/损益相抵认定、违约金酌减举证责任与法院释明规则以及定金/订金/押金区分。"
+    },
+    {
+      "title": "民法典时间效力规定",
+      "full_name": "最高人民法院关于适用〈中华人民共和国民法典〉时间效力的若干规定（法释〔2020〕15号）",
+      "code_prefix": "SJ",
+      "effective_from": "2021-01-01",
+      "authority_level": "司法解释",
+      "official_url": "https://www.court.gov.cn",
+      "notes": "直接支撑项目的时间感知法条核验（verify_temporal_validity），提供新旧法衔接、有利溯及、空白溯及、格式条款与持续性合同分段适用规则。"
+    },
+    {
+      "title": "担保制度司法解释",
+      "full_name": "最高人民法院关于适用〈中华人民共和国民法典〉有关担保制度的解释（法释〔2020〕28号）",
+      "code_prefix": "DB",
+      "effective_from": "2021-01-01",
+      "authority_level": "司法解释",
+      "official_url": "https://www.court.gov.cn",
+      "notes": "补充公司越权对外担保决议审查与善意认定、以新贷偿还旧贷时新旧担保人责任规则以及让与担保效力与优先受偿条件。"
+    },
+    {
+      "title": "著作权民事纠纷司法解释",
+      "full_name": "最高人民法院关于审理著作权民事纠纷案件适用法律若干问题的解释（2026 年修正，法释〔2026〕18号）",
+      "code_prefix": "ZZ",
+      "effective_from": "2026-09-01",
+      "authority_level": "司法解释",
+      "official_url": "https://www.court.gov.cn",
+      "notes": "涵盖 2026-09-01 施行的最新修正（第6条权属证据规定，删去原第7条第2款署名推定以衔接著作权法第12条；第9条公之于众认定），并保留 2020 修正第25/26条法定赔偿与合理开支条序提示。"
+    },
+    {
+      "title": "信息网络传播权规定",
+      "full_name": "最高人民法院关于审理侵害信息网络传播权民事纠纷案件适用法律若干问题的规定（2020 年修正）",
+      "code_prefix": "NW",
+      "effective_from": "2021-01-01",
+      "authority_level": "司法解释",
+      "official_url": "https://www.court.gov.cn",
+      "notes": "补充信息网络传播行为提供标准、网络服务提供者教唆帮助过错审查及应知七项考量因素。"
+    },
+    {
+      "title": "买卖合同司法解释",
+      "full_name": "最高人民法院关于审理买卖合同纠纷案件适用法律问题的解释（2020 年修正）",
+      "code_prefix": "MM",
+      "effective_from": "2021-01-01",
+      "authority_level": "司法解释",
+      "official_url": "https://www.court.gov.cn",
+      "notes": "补充无书面合同时凭送货单与对账函认定买卖关系、发票证明力规则及未约定逾期付款违约金参照一年期 LPR 加计 30%-50% 标准。"
+    },
+    {
+      "title": "电子签名法",
+      "full_name": "中华人民共和国电子签名法（2019 年第二次修正）",
+      "code_prefix": "DZ",
+      "effective_from": "2019-04-23",
+      "authority_level": "法律",
+      "official_url": "https://www.npc.gov.cn/npc/c30834/202403/t20240328_435748.html",
+      "notes": "补充数据电文原件形式要求、不得仅因电子形式否定证据资格、数据电文真实性四项审查因素以及可靠电子签名与手写签名盖章同等法律效力。"
+    },
+    {
+      "title": "民事诉讼法",
+      "full_name": "中华人民共和国民事诉讼法（2023 年第五次修正）",
+      "code_prefix": "MS",
+      "effective_from": "2024-01-01",
+      "authority_level": "法律",
+      "official_url": "https://flk.npc.gov.cn/detail2.html?ZmY4MDgxODE4YTIxZGMxMzAxOGI0MjUzMDNiNzA4NmQ%3D",
+      "notes": "补充举证责任基本原则、依职权调查取证审查文书真伪以及起诉法定条件。"
+    },
+    {
+      "title": "民诉法解释",
+      "full_name": "最高人民法院关于适用〈中华人民共和国民事诉讼法〉的解释（2022 年修正）",
+      "code_prefix": "P",
+      "effective_from": "2022-04-10",
+      "authority_level": "司法解释",
+      "official_url": "https://www.court.gov.cn/fabu/xiangqing/353651.html",
+      "notes": "补充免证事实、客观原因调取证据及无必要不予准许、全面客观审核证据、非法证据排除、排除合理怀疑高证明标准、单位证明核实及视听电子数据界定。"
+    },
+    {
+      "title": "民事诉讼证据规定",
+      "full_name": "最高人民法院关于民事诉讼证据的若干规定（2019 年修正）",
+      "code_prefix": "Z",
+      "effective_from": "2020-05-01",
+      "authority_level": "司法解释",
+      "official_url": "https://www.court.gov.cn/zixun/xiangqing/212721.html",
+      "notes": "补充视听电子数据原始载体要求、申请鉴定与拒交材料举证不能后果、法律关系性质与效力不一致的法院释明、证人出庭与禁止威胁引导、单一证据五维审核、公文书证副本、私文书证真实性举证与涂改瑕疵判断、举证妨碍不利推定。"
+    }
+  ],
+  "anti_leakage_audit": "所有增量法条与类案要旨均脱敏并源自公开法律法规、司法解释及最高法指导性案例/典型裁判规则，不含原项目 8 个公开测评案例或练习案例的任何裁判结论或原卷答案。"
+}

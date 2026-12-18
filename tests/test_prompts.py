@@ -83,10 +83,14 @@ class PromptConfig(unittest.TestCase):
         self.assertIn("【律师专业 Skill（被告代理人）】", defendant)
         self.assertIn("被告方先拆原告的请求权要件", defendant)
         self.assertNotIn("原告方承担基础事实的举证责任", defendant)
-        self.assertEqual(prompts.role_skill_prompt("witness", "source_review"), "")
+        self.assertIn("【证人专业 Skill】", prompts.role_skill_prompt("witness", "source_review"))
+        self.assertIn("【专家辅助人专业 Skill】", prompts.role_skill_prompt("expert", "source_review"))
+        self.assertIn("【当事人专业 Skill（原告）】", prompts.role_skill_prompt("p", "answer"))
+        self.assertIn("【当事人专业 Skill（被告）】", prompts.role_skill_prompt("d", "challenge"))
 
     def test_role_skills_declare_sections_and_versions(self):
-        expected = {"judge": "court-judge", "p_lawyer": "court-lawyer", "d_lawyer": "court-lawyer"}
+        expected = {"judge": "court-judge", "p_lawyer": "court-lawyer", "d_lawyer": "court-lawyer",
+                    "p": "court-party", "d": "court-party", "witness": "court-witness", "expert": "court-expert"}
         for role, name in expected.items():
             skill = prompts.role_skill(role)
             self.assertEqual(skill["meta"]["name"], name)
@@ -95,7 +99,8 @@ class PromptConfig(unittest.TestCase):
             for section in skill["meta"]["required_sections"].split(","):
                 self.assertTrue(prompts._find_section(skill["sections"], section.strip()))
         versions = prompts.skill_versions()
-        self.assertEqual(set(versions), {"court-procedure", "court-judge", "court-lawyer"})
+        self.assertEqual(set(versions), {"court-procedure", "court-judge", "court-lawyer",
+                                          "court-party", "court-witness", "court-expert"})
         self.assertEqual(len(versions["court-judge"]["sha256"]), 12)
         self.assertEqual(versions["court-judge"]["version"], "2026-12-16")
 

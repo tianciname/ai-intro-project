@@ -1,0 +1,96 @@
+{
+  "民事诉讼法": [
+    {
+      "version": "2023 年第五次修正",
+      "from": "2024-01-01",
+      "to": null,
+      "url": "https://flk.npc.gov.cn/detail2.html?ZmY4MDgxODE4YTIxZGMxMzAxOGI0MjUzMDNiNzA4NmQ%3D"
+    },
+    {
+      "version": "2021 年第四次修正",
+      "from": "2022-01-01",
+      "to": "2024-01-01"
+    },
+    {
+      "version": "2017 年第三次修正",
+      "from": "2017-07-01",
+      "to": "2022-01-01"
+    }
+  ],
+  "电子签名法": [
+    {
+      "version": "2019 年第二次修正",
+      "from": "2019-04-23",
+      "to": null,
+      "url": "https://www.npc.gov.cn/npc/c30834/202403/t20240328_435748.html"
+    },
+    {
+      "version": "2015 年第一次修正",
+      "from": "2015-04-24",
+      "to": "2019-04-23"
+    }
+  ],
+  "合同编通则司法解释": [
+    {
+      "version": "法释〔2023〕13号",
+      "from": "2023-12-05",
+      "to": null,
+      "url": "https://www.court.gov.cn/fabu-xiangqing-417181.html"
+    }
+  ],
+  "民法典时间效力规定": [
+    {
+      "version": "法释〔2020〕15号",
+      "from": "2021-01-01",
+      "to": null,
+      "url": "https://www.court.gov.cn"
+    }
+  ],
+  "担保制度司法解释": [
+    {
+      "version": "法释〔2020〕28号",
+      "from": "2021-01-01",
+      "to": null,
+      "url": "https://www.court.gov.cn"
+    }
+  ],
+  "著作权民事纠纷司法解释": [
+    {
+      "version": "2026 年修正（法释〔2026〕18号）",
+      "from": "2026-09-01",
+      "to": null,
+      "url": "https://www.court.gov.cn"
+    },
+    {
+      "version": "2020 年修正",
+      "from": "2021-01-01",
+      "to": "2026-09-01"
+    }
+  ],
+  "信息网络传播权规定": [
+    {
+      "version": "2020 年修正",
+      "from": "2021-01-01",
+      "to": null,
+      "url": "https://www.court.gov.cn"
+    },
+    {
+      "version": "2013 年施行",
+      "from": "2013-01-01",
+      "to": "2021-01-01"
+    }
+  ],
+  "买卖合同司法解释": [
+    {
+      "version": "2020 年修正",
+      "from": "2021-01-01",
+      "to": null,
+      "url": "https://www.court.gov.cn"
+    },
+    {
+      "version": "2012 年施行",
+      "from": "2012-07-01",
+      "to": "2021-01-01"
+    }
+  ]
+}

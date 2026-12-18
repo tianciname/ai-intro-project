@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from pydantic import Field
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -24,7 +24,8 @@ from .law import LAWS, catalog
 from .rag import get_case_retriever, get_law_retriever, verify_temporal_validity
 from .schemas import Docket, Input
 from .live import router
-from .accounts import router as account_router
+from .accounts import current_user, router as account_router
+from .limits import hit, limit_request
 from .workspace import MAX_UPLOAD, router as workspace_router
 from .persistent import router as persistent_router
 from .jobs import router as job_router, run_worker
@@ -70,7 +71,7 @@ PUBLIC = {c["id"]: c for c in load_data("casebook.json") + load_data("public_cas
 
 @app.middleware("http")
 async def local(request: Request, call_next):
-    if request.method in {"POST", "PUT", "DELETE"}:
+    if request.method in {"POST", "PUT", "DELETE", "PATCH"}:
         origin = request.headers.get("origin")
         host = request.headers.get("host", "").strip().lower()
         # 内网穿透/反向代理会终止 TLS，Origin 的协议可能是 https 而后端看到 http；
@@ -86,7 +87,7 @@ async def local(request: Request, call_next):
         if request.url.path.startswith("/api/cases/") and request.url.path.endswith("/materials"):
             limit = MAX_UPLOAD
         if (length and (not length.isdecimal() or len(length) > 9 or int(length) > limit)
-                or not length and request.method in {"PUT", "POST"} and limit != MAX_UPLOAD):
+                or not length and request.method in {"PUT", "POST", "PATCH"} and limit != MAX_UPLOAD):
             return JSONResponse({"detail": "请检查材料大小。"}, status_code=413)
     response = await call_next(request)
     response.headers["Content-Security-Policy"] = (
@@ -150,9 +151,11 @@ class RagQuery(Input):
     exclude_case_id: str = Field(default="", max_length=40)
 
 
-@app.post("/api/rag/search")
-def rag_search(query: RagQuery):
+@app.post("/api/rag/search", dependencies=[Depends(current_user)])
+def rag_search(query: RagQuery, request: Request = None):
     """只读检索：法条双路（支持 + 对抗反驳）、时间效力核验与类案要旨，不含案卷材料。"""
+    if request is not None:
+        hit(f"rag-search:{request.state.user['id']}", 120, 300, "检索请求过于频繁，请稍后再试。")
     retriever = get_law_retriever()
     law_hits = retriever.search(query.query, kind=query.kind, top_k=query.top_k)
     counter_hits = (retriever.search_adversarial(query.query, law_hits, kind=query.kind, top_k=3)
@@ -181,13 +184,17 @@ class Draft(Docket):
     defendant: str = Field(default="", max_length=8000)
 
 
-@app.post("/api/validate")
-def validate_draft(draft: Draft):
+@app.post("/api/validate", dependencies=[Depends(current_user)])
+def validate_draft(draft: Draft, request: Request = None):
+    if request is not None:
+        hit(f"validate:{request.state.user['id']}", 120, 300)
     return draft.model_copy(update={"use_model": False})
 
 
-@app.post("/api/hearing")
-def hearing(case: Docket):
+@app.post("/api/hearing", dependencies=[Depends(current_user)])
+def hearing(case: Docket, request: Request = None):
+    if request is not None:
+        hit(f"hearing:{request.state.user['id']}", 30, 300, "模拟分析请求过于频繁，请稍后再试。")
     return simulate(case)
 
 
@@ -198,9 +205,11 @@ class CounterfactualReq(Input):
     new_status: Literal["", "pending", "checked", "disputed"] = ""
 
 
-@app.post("/api/counterfactual")
-def run_counterfactual(req: CounterfactualReq):
+@app.post("/api/counterfactual", dependencies=[Depends(current_user)])
+def run_counterfactual(req: CounterfactualReq, request: Request = None):
     """单变量反事实推演：不修改已保存案卷，只返回争点状态与证据力变化。"""
+    if request is not None:
+        hit(f"counterfactual:{request.state.user['id']}", 60, 300, "反事实推演请求过于频繁，请稍后再试。")
     try:
         return counterfactual(req.docket, req.target_id, req.action, req.new_status)
     except ValueError as exc:
@@ -208,7 +217,9 @@ def run_counterfactual(req: CounterfactualReq):
 
 
 @app.post("/api/replay/{key}")
-def replay(key: str):
+def replay(key: str, request: Request = None):
+    if request is not None:
+        limit_request(request, "replay", 60, 300)
     if key not in PUBLIC:
         raise HTTPException(404, "未找到案例。")
     record = PUBLIC[key]
@@ -228,9 +239,13 @@ def public_judgment():
                         filename="Beijing-Internet-Court-11279-2023.pdf")
 
 
-@app.post("/api/ocr")
-async def recognize(request: Request):
-    data = await request.body()
+@app.post("/api/ocr", dependencies=[Depends(current_user)])
+async def recognize(request: Request = None):
+    if request is not None:
+        hit(f"ocr:{request.state.user['id']}", 20, 600, "文字识别请求过于频繁，请稍后再试。")
+        data = await request.body()
+    else:
+        data = b""
     try:
         return await run_in_threadpool(ocr.read_material, data)
     except ValueError as exc:

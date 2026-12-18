@@ -1,6 +1,7 @@
 """互动席位、来源完整性与兼容模型协议的回归测试。全程仅访问本机。"""
 import hashlib
 import json
+import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
 import threading
@@ -179,6 +180,9 @@ class PublicMaterials(unittest.TestCase):
 
 class ModelIntegration(unittest.TestCase):
     def test_real_http_adapter_and_reply_history(self):
+        env_patch = patch.dict(os.environ, {"COURT_ALLOW_LOCAL_PROVIDER_TEST": "1"})
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
         log = []
         class FakeChat(BaseHTTPRequestHandler):
             def do_POST(self):

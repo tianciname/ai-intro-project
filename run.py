@@ -1,11 +1,28 @@
 import argparse
 import os
 import socket
+import sys
 import threading
 import time
 import webbrowser
 
 import uvicorn
+
+
+def apply_rag_delta():
+    """启动时挂载 rag_pack 增量检索包；失败则保留原有检索逻辑。"""
+    root = os.path.dirname(os.path.abspath(__file__))
+    if not os.path.isdir(os.path.join(root, "rag_pack")):
+        return
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    try:
+        from rag_pack.overlay import apply_overlay
+
+        info = apply_overlay(project_dir=root, in_process=True)
+        print(f"RAG 增量包已挂载：法条 {info['total_law_corpus']} 条，类案 {info['total_case_precedents']} 条", flush=True)
+    except Exception as exc:
+        print(f"RAG 增量包挂载失败，继续使用基础检索：{exc}", file=sys.stderr, flush=True)
 
 
 def open_when_ready(port):
@@ -50,4 +67,5 @@ if __name__ == "__main__":
         print("请确认 Windows 防火墙允许该端口入站，且对方与本机在同一局域网。", flush=True)
     if args.open:
         threading.Thread(target=open_when_ready, args=(args.port,), daemon=True).start()
+    apply_rag_delta()
     uvicorn.run("court.server:app", host=host, port=args.port, access_log=False)

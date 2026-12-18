@@ -25,7 +25,7 @@ MEDIA_TYPES = {
     ".wav": "audio/wav", ".m4a": "audio/mp4", ".mp4": "video/mp4",
     ".webm": "video/webm",
 }
-MAX_UPLOAD = 20 * 1024 * 1024
+MAX_UPLOAD = 10 * 1024 * 1024
 PRACTICE_CASES = {
     item["key"]: item for item in json.loads(
         (Path(__file__).resolve().parents[1] / "data/practice_cases.json").read_text(encoding="utf-8")
@@ -227,13 +227,19 @@ def remove_case(case_id: str, user=Depends(current_user)):
     with database() as db:
         require_case(db, case_id, user["id"], lock=True)
         files = db.execute("SELECT id FROM court_materials WHERE case_id=%s", (case_id,)).fetchall()
-        # Retain the case for a retry if document deletion or file removal fails.
-        if os.getenv("COURT_MONGO_URL"):
+        # SQL 删除成功后再清理文件和检索文档；删除失败时不提前破坏附件。
+        db.execute("DELETE FROM court_cases WHERE id=%s", (case_id,))
+    if os.getenv("COURT_MONGO_URL"):
+        try:
             documents().material_versions.delete_many({"case_id": case_id})
             documents().tool_results.delete_many({"case_id": case_id})
-        for file in files:
+        except Exception:
+            pass
+    for file in files:
+        try:
             (attachments() / file["id"]).unlink(missing_ok=True)
-        db.execute("DELETE FROM court_cases WHERE id=%s", (case_id,))
+        except OSError:
+            pass
     return {"ok": True}
 
 
@@ -275,7 +281,7 @@ async def upload_material(case_id: str, request: Request, user=Depends(current_u
             async for chunk in request.stream():
                 size += len(chunk)
                 if size > MAX_UPLOAD:
-                    raise HTTPException(413, "单个附件不得超过 20 MB。")
+                    raise HTTPException(413, "单个附件不得超过 10 MB。")
                 file.write(chunk)
         if not size:
             raise HTTPException(422, "附件内容为空。")
@@ -320,13 +326,16 @@ def confirm_material(case_id: str, material_id: str, evidence: Evidence, user=De
         version = row["version"] + 1
         doc_id = f"{material_id}:{version}"
         # A document is visible to the workspace only after its SQL version is committed.
+        db.execute("UPDATE court_materials SET version=%s,evidence_code=%s WHERE id=%s",
+                   (version, evidence.id, material_id))
+        db.execute("UPDATE court_cases SET docket=%s,updated_at=now() WHERE id=%s", (Jsonb(docket), case_id))
+    try:
         documents().material_versions.replace_one({"_id": doc_id}, {
             "_id": doc_id, "case_id": case_id, "material_id": material_id, "version": version,
             "evidence": entry,
         }, upsert=True)
-        db.execute("UPDATE court_materials SET version=%s,evidence_code=%s WHERE id=%s",
-                   (version, evidence.id, material_id))
-        db.execute("UPDATE court_cases SET docket=%s,updated_at=now() WHERE id=%s", (Jsonb(docket), case_id))
+    except Exception:
+        pass
     return {"version": version, "evidence": entry}
 
 

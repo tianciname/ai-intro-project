@@ -12,6 +12,7 @@ from pydantic import Field
 from .accounts import current_user
 from .live import HUMAN_ROLES, Move, Room, schedule
 from .hearing import ROLES, simulate
+from .limits import hit
 from .provider import Provider, ProviderError, TurnCancelled, generate
 from .prompts import skill_versions
 from .rag import retrieve_for_turn
@@ -24,6 +25,17 @@ router = APIRouter(prefix="/api/cases/{case_id}/runs")
 
 _ACTIVE_RUNS: dict[str, dict] = {}
 _ACTIVE_LOCK = threading.Lock()
+_RUN_LOCKS: dict[str, threading.Lock] = {}
+_RUN_LOCKS_GUARD = threading.Lock()
+
+
+def _run_lock(run_id: str) -> threading.Lock:
+    with _RUN_LOCKS_GUARD:
+        if len(_RUN_LOCKS) > 2048:
+            for key, value in list(_RUN_LOCKS.items()):
+                if key != run_id and not value.locked():
+                    _RUN_LOCKS.pop(key, None)
+        return _RUN_LOCKS.setdefault(run_id, threading.Lock())
 
 
 def _progress_update(run_id, patch=None, **kwargs):
@@ -104,6 +116,7 @@ def snapshot(room, versions):
         "swap_order": room.swap_order, "web_search": room.web_search,
         "code_network": room.code_network, "case_id": room.case_id,
         "converged": room.converged, "stale_debate_turns": room.stale_debate_turns,
+        "web_cache": room.web_cache,
         "skills": skill_versions(),
     })
 
@@ -130,6 +143,7 @@ def restore(run_id, data):
     room.summaries = data.get("summaries") or {}
     room.converged = data.get("converged", False)
     room.stale_debate_turns = data.get("stale_debate_turns", 0)
+    room.web_cache = data.get("web_cache") or {}
     return room
 
 
@@ -185,14 +199,20 @@ def node_map(db, run_id, events, human_role=None):
         (run_id,),
     ).fetchall()
     snapshots = {row["revision"]: row["snapshot"] for row in rows}
+    ordered_revisions = sorted(snapshots)
+    previous_revision = {}
+    last = None
+    for revision in ordered_revisions:
+        previous_revision[revision] = last
+        last = revision
     first_revision = {}
-    for revision in sorted(snapshots):
+    for revision in ordered_revisions:
         for event in snapshots[revision].get("events") or []:
             first_revision.setdefault(event.get("seq"), revision)
     nodes = []
     for event in events:
         after = first_revision.get(event.get("seq"))
-        before = after - 1 if after is not None and after > 0 else None
+        before = previous_revision.get(after) if after is not None else None
         can_rewrite = False
         if (human_role and event.get("role") == human_role
                 and before is not None and before in snapshots and after in snapshots
@@ -226,6 +246,7 @@ def dry_view(room, run, db=None):
 
 @router.post("", status_code=201)
 def start_run(case_id: str, data: StartRun, user=Depends(current_user)):
+    hit(f"run-start:{user['id']}", 30, 600, "新建对话过于频繁，请稍后再试。")
     selected_model = model_id(data.use_model)
     if config()["external"] and not data.consent:
         raise HTTPException(422, "请确认允许向已配置的模型发送本次案卷文本，再开始模拟。")
@@ -365,6 +386,17 @@ def cancel_run(case_id: str, run_id: str, user=Depends(current_user)):
 
 @router.post("/{run_id}/advance")
 def advance_run(case_id: str, run_id: str, data: RunMove, user=Depends(current_user)):
+    hit(f"run-advance:{user['id']}", 400, 600, "庭审推进过于频繁，请稍后再试。")
+    lock = _run_lock(run_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(409, "该对话正在推进中，请等待当前回合完成。")
+    try:
+        return _advance_run_locked(case_id, run_id, data, user)
+    finally:
+        lock.release()
+
+
+def _advance_run_locked(case_id: str, run_id: str, data: RunMove, user):
     with database() as db:
         require_case(db, case_id, user["id"])
         run = require_run(db, case_id, run_id)
@@ -420,75 +452,92 @@ def advance_run(case_id: str, run_id: str, data: RunMove, user=Depends(current_u
 
 @router.post("/{run_id}/fork", status_code=201)
 def fork_run(case_id: str, run_id: str, data: ForkRun, user=Depends(current_user)):
+    """在指定检查点补交/排除证据或改写自己的陈述，生成新的推演分支。"""
+    hit(f"run-fork:{user['id']}", 120, 600, "补证推演操作过于频繁，请稍后再试。")
     with database() as db:
-        case = require_case(db, case_id, user["id"], lock=True)
+        case = require_case(db, case_id, user["id"])
         parent = require_run(db, case_id, run_id)
         if parent["model_id"] == "local":
             raise HTTPException(409, "该记录使用旧流程。请先从案卷新开一场模型庭审。")
         if model_id(True) != parent["model_id"]:
             raise HTTPException(409, "补证推演需使用原庭审的模型。请恢复模型配置后重试。")
-        moderator = Provider(server=True)
         before = get_snapshot(db, run_id, data.revision)
-        child_id = uuid4().hex
-        room = restore(child_id, before)
-        step = room.view()["next"]
-        if not step:
-            raise HTTPException(422, "请从庭审结束前的节点开始。")
-        change = {"mode": data.mode, "value": data.value, "revision": data.revision}
-        versions = dict(before["material_versions"])
-        if data.mode == "speech":
-            if not room.view()["waiting"]:
-                raise HTTPException(422, "请选择自己的陈述节点。")
-        else:
-            docket = room.case.model_dump(mode="json")
-            known = {item["id"] for item in docket["evidence"]}
-            if data.mode == "add_evidence":
-                entry = next((item for item in case["docket"]["evidence"] if item["id"] == data.value), None)
-                sides = {role[0] for role in room.human_seats} or {room.seat[0]}
-                if entry is None or entry["side"] not in sides:
-                    raise HTTPException(422, "请选择已确认且由己方席位提交的材料。")
-                if data.value in known:
-                    raise HTTPException(422, "该材料已在这个节点的案卷中。")
-                docket["evidence"].append(entry)
-                material = db.execute("""
-                    SELECT id,version FROM court_materials WHERE case_id=%s AND evidence_code=%s
-                """, (case_id, data.value)).fetchone()
-                if material:
-                    versions[data.value] = f"{material['id']}:{material['version']}"
-                room.case = validate_docket(docket)
-                room.clerk(f"推演调整：己方补交 {entry['id']}《{entry['name']}》。", step["phase"], [entry["id"]])
+        material = None
+        if data.mode == "add_evidence":
+            material = db.execute("""
+                SELECT id,version FROM court_materials WHERE case_id=%s AND evidence_code=%s
+            """, (case_id, data.value)).fetchone()
+    child_id = uuid4().hex
+    room = restore(child_id, before)
+    step = room.view()["next"]
+    if not step:
+        raise HTTPException(422, "请从庭审结束前的节点开始。")
+    change = {"mode": data.mode, "value": data.value, "revision": data.revision}
+    versions = dict(before["material_versions"])
+    if data.mode == "speech":
+        if not room.view()["waiting"]:
+            raise HTTPException(422, "请选择自己的陈述节点。")
+    else:
+        docket = room.case.model_dump(mode="json")
+        known = {item["id"] for item in docket["evidence"]}
+        if data.mode == "add_evidence":
+            entry = next((item for item in case["docket"]["evidence"] if item["id"] == data.value), None)
+            # 当事人/代理人只能补交本方证据；审判长、证人、专家或全 AI 推演允许补交任一方材料。
+            party_roles = {"p", "d", "p_lawyer", "d_lawyer"}
+            if room.human_seats and room.human_seats[0] in party_roles:
+                sides = {room.human_seats[0][0]}
             else:
-                if data.value not in known:
-                    raise HTTPException(422, "该证据在这个节点尚未提交。")
-                docket["evidence"] = [item for item in docket["evidence"] if item["id"] != data.value]
-                room.case = validate_docket(docket)
-                room.clerk(f"推演调整：暂时排除 {data.value}，后续发言以调整后的案卷为准。", step["phase"])
-            try:
-                room.reconsider_after_evidence_change(moderator, require_model=True)
-            except ProviderError as exc:
-                raise HTTPException(502, str(exc)) from None
-        first_snapshot = snapshot(room, versions)
-        save_revision = room.index
-        if data.mode == "speech":
-            first_snapshot["events"] = list(first_snapshot["events"])
-            first_snapshot["debate_decisions"] = list(first_snapshot["debate_decisions"])
-            try:
-                room.advance(Move(revision=room.index, speech=data.value), moderator=moderator, require_model=True)
-            except ProviderError as exc:
-                raise HTTPException(502, str(exc)) from None
+                sides = {"p", "d"}
+            if entry is None or entry["side"] not in sides:
+                raise HTTPException(422, "请选择案卷中已确认且属于可补交范围的材料。")
+            if data.value in known:
+                raise HTTPException(422, "该材料已在这个节点的案卷中。")
+            docket["evidence"].append(entry)
+            if material:
+                versions[data.value] = f"{material['id']}:{material['version']}"
+            room.case = validate_docket(docket)
+            room.rebuild_retriever()
+            room.clerk(f"推演调整：补交 {entry['id']}《{entry['name']}》。", step["phase"], [entry["id"]])
+        else:
+            if data.value not in known:
+                raise HTTPException(422, "该证据在这个节点尚未提交。")
+            docket["evidence"] = [item for item in docket["evidence"] if item["id"] != data.value]
+            room.case = validate_docket(docket)
+            room.rebuild_retriever()
+            room.clerk(f"推演调整：暂时排除 {data.value}，后续发言以调整后的案卷为准。", step["phase"])
+        moderator = Provider(server=True)
+        try:
+            room.reconsider_after_evidence_change(moderator, require_model=True)
+        except ProviderError as exc:
+            raise HTTPException(502, str(exc)) from None
+    first_snapshot = snapshot(room, versions)
+    save_revision = room.index
+    if data.mode == "speech":
+        first_snapshot["events"] = list(first_snapshot["events"])
+        first_snapshot["debate_decisions"] = list(first_snapshot["debate_decisions"])
+        try:
+            room.advance(Move(revision=room.index, speech=data.value),
+                         moderator=Provider(server=True) if room.adaptive else None, require_model=True)
+        except ProviderError as exc:
+            raise HTTPException(502, str(exc)) from None
+    final_snapshot = snapshot(room, versions) if room.index != save_revision else None
+    with database() as db:
+        require_case(db, case_id, user["id"])
+        require_run(db, case_id, run_id)
         child = db.execute("""
             INSERT INTO court_runs (id,case_id,parent_id,fork_revision,change,model_id,current_revision)
             VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *
         """, (child_id, case_id, run_id, data.revision, Jsonb(change), parent["model_id"], room.index)).fetchone()
         save_snapshot(db, child_id, first_snapshot)
-        if room.index != save_revision:
-            save_snapshot(db, child_id, snapshot(room, versions))
+        if final_snapshot is not None:
+            save_snapshot(db, child_id, final_snapshot)
         return dry_view(room, child, db)
 
 
 @router.post("/{run_id}/branch", status_code=201)
 def branch_run(case_id: str, run_id: str, data: BranchRun, user=Depends(current_user)):
     """像代码分支一样，从任意一条消息开启新对话，或改写该条发言后再继续。"""
+    hit(f"run-branch:{user['id']}", 120, 600, "分支操作过于频繁，请稍后再试。")
     with database() as db:
         require_case(db, case_id, user["id"], lock=True)
         parent = require_run(db, case_id, run_id)
@@ -537,8 +586,8 @@ def branch_run(case_id: str, run_id: str, data: BranchRun, user=Depends(current_
             raise HTTPException(422, "请填写改写后的发言。")
         if event.get("procedural") or event.get("role") == "clerk":
             raise HTTPException(422, "这是程序记录，不能改写；可以从这条新建分支。")
-        before_revision = after - 1
-        if before_revision < 0 or before_revision not in snapshots:
+        before_revision = max((rev for rev in snapshots if rev < after), default=None)
+        if before_revision is None:
             raise HTTPException(422, "这条发言之前没有可用的节点。")
         before = snapshots[before_revision]
         child_id = uuid4().hex
@@ -582,7 +631,10 @@ def compare_run(case_id: str, run_id: str, user=Depends(current_user)):
         if not branch["parent_id"]:
             raise HTTPException(422, "该庭审没有原始版本可供对照。")
         parent = require_run(db, case_id, branch["parent_id"])
-        original = get_snapshot(db, parent["id"], parent["current_revision"])["result"]
+        original = get_snapshot(db, parent["id"], branch["fork_revision"])["result"]
+        if not original:
+            # 从庭审中途分出的对话：父对话当时尚未宣判，改用父对话完成后的结果对照。
+            original = get_snapshot(db, parent["id"], parent["current_revision"])["result"]
         compared = get_snapshot(db, run_id, branch["current_revision"])["result"]
     if not original or not compared:
         raise HTTPException(409, "请完成两场庭审再查看完整对比。")
