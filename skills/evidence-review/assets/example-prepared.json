@@ -1,0 +1,33 @@
+{
+  "role": "p_lawyer",
+  "issues": [
+    {
+      "topic": "delivery",
+      "question": "是否已完成约定的设备交付？",
+      "materials": [
+        {
+          "id": "E01",
+          "name": "示例合同",
+          "text": "约定五月十日前交付两台设备。"
+        },
+        {
+          "id": "E02",
+          "name": "示例物流记录",
+          "text": "五月九日有一台设备的签收记录，签收人身份待核。"
+        }
+      ],
+      "speech_sequences": [
+        2,
+        3
+      ],
+      "no_linked_materials": false
+    },
+    {
+      "topic": "loss",
+      "question": "损失是否有相应材料支持？",
+      "materials": [],
+      "speech_sequences": [],
+      "no_linked_materials": true
+    }
+  ]
+}

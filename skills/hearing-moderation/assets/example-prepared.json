@@ -1,0 +1,66 @@
+{
+  "role": "judge",
+  "action": "ask",
+  "issues": [
+    {
+      "topic": "breach",
+      "question": "是否已完成约定的设备交付？",
+      "evidence_ids": [
+        "E01",
+        "E02"
+      ],
+      "public_speeches": [
+        {
+          "seq": 1,
+          "role": "judge",
+          "content": "请双方陈述交付情况。",
+          "topic": "breach",
+          "refs": []
+        },
+        {
+          "seq": 4,
+          "role": "p_lawyer",
+          "content": "E01约定交付两台，E02尚不能证明两台全部交付。",
+          "topic": "breach",
+          "refs": [
+            "E01",
+            "E02"
+          ]
+        },
+        {
+          "seq": 5,
+          "role": "d_lawyer",
+          "content": "E02涉及一台设备，应进一步核对另一台的运输记录。",
+          "topic": "breach",
+          "refs": [
+            "E02"
+          ]
+        },
+        {
+          "seq": 6,
+          "role": "judge",
+          "content": "请双方说明签收人身份以及另一台设备的交付记录。",
+          "topic": "breach",
+          "refs": [
+            "E02"
+          ]
+        }
+      ]
+    },
+    {
+      "topic": "loss",
+      "question": "损失是否有材料支持？",
+      "evidence_ids": [],
+      "public_speeches": []
+    }
+  ],
+  "latest_lawyer_speech": {
+    "seq": 5,
+    "role": "d_lawyer",
+    "content": "E02涉及一台设备，应进一步核对另一台的运输记录。",
+    "topic": "breach",
+    "refs": [
+      "E02"
+    ]
+  }
+}

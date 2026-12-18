@@ -31,6 +31,8 @@ def words(text):
 
 def search_docket(case, query, topic=None, limit=6):
     """Return original bounded excerpts, never text from another case or private strategy."""
+    from .evidence_policy import public_case
+    case = public_case(case)
     terms = set(words(query))
     documents = []
     for evidence in case.evidence:

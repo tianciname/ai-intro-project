@@ -19,6 +19,8 @@ from .provider import Provider, ProviderError, chat, generate, summarize_stages,
 from .moderation import close_repeated_focus, completed_debates, decide
 from .rag import EvidenceRetriever, retrieve_for_turn, tokenize
 from .schemas import Docket, Input, Evidence
+from .skill_tools import check_record
+from .evidence_policy import public_case, role_case, usable
 
 router = APIRouter(prefix="/api")
 
@@ -272,13 +274,13 @@ class Room:
             self.seat = "court"
         if self.retriever is None:
             self.retriever = EvidenceRetriever()
-        self.retriever.add_evidence(self.case.evidence)
+        self.retriever.add_evidence(public_case(self.case).evidence)
         self.clerk(f"案卷《{self.case.title}》已登记，庭前材料 {len(self.case.evidence)} 份。按发言顺序记录。","开庭")
 
     def rebuild_retriever(self):
         """案卷增删证据后重建长材料切片索引，避免检索结果仍指向旧证据集合。"""
         self.retriever = EvidenceRetriever()
-        self.retriever.add_evidence(self.case.evidence)
+        self.retriever.add_evidence(public_case(self.case).evidence)
 
     def log(self, role, phase, origin, **message):
         if not message.get("procedural") and message.get("content"):
@@ -315,9 +317,10 @@ class Room:
         return dict(id=self.id, revision=self.index, total=len(self.plan), next=step, seat=self.seat,
                     human_role=human_role, seats=list(self.human_seats), active_seat=step["role"] if waiting else None,
                     rag=self.rag_enabled, early_stop=self.early_stop, converged=self.converged,
-                    web_search=self.web_search, code_network=self.code_network, waiting=waiting, docket=self.case,
-                    events=list(self.events), result=self.final, adaptive=self.adaptive,
-                    max_rounds=self.max_rounds, summaries=self.summaries or None,
+                    web_search=self.web_search, code_network=self.code_network, waiting=waiting,
+                    docket=role_case(self.case, human_role or "judge"),
+                    events=list(self.events), result=self.final, record_check=check_record(self.case, self.events),
+                    adaptive=self.adaptive, max_rounds=self.max_rounds, summaries=self.summaries or None,
                     debated=len(completed_debates(self.events)))
 
     def _open_round(self, number):
@@ -396,7 +399,7 @@ class Room:
         if actor in ("judge", "witness", "expert"):
             if move.evidence:
                 raise HTTPException(422, "该角色不能当庭补交材料。")
-            if not set(move.refs) <= {e.id for e in self.case.evidence}:
+            if not set(move.refs) <= {e.id for e in public_case(self.case).evidence}:
                 raise HTTPException(422, "引用的材料没有登记。")
             findings = simulate(self.case)["findings"]
             if move.topic and not any(f["key"] == move.topic for f in findings):
@@ -419,8 +422,12 @@ class Room:
         for ev in move.evidence:
             if ev.side != side:
                 raise HTTPException(422, "只能以自己的席位提交材料。")
+            if not usable(ev):
+                raise HTTPException(422, "当庭提交前必须确认文字并明确提交材料。")
             data["evidence"].append(ev.model_dump())
-        if not set(move.refs) <= {e["id"] for e in data["evidence"]}:
+        if not set(move.refs) <= {e["id"] for e in data["evidence"]
+                                   if e.get("submission_state", "submitted") == "submitted"
+                                   and e.get("text_review", "confirmed") == "confirmed"}:
             raise HTTPException(422, "引用的材料没有登记。")
         if step["action"] == "statement":
             data["plaintiff" if side == "p" else "defendant"] = move.speech
@@ -452,7 +459,7 @@ class Room:
                 topic = self.events[reply - 1]["topic"]
         self.case = candidate
         if added:
-            self.retriever.add_evidence([item for item in candidate.evidence if item.id in added])
+            self.retriever.add_evidence([item for item in candidate.evidence if item.id in added and usable(item)])
             names = "、".join(f"《{item.name}》" for item in move.evidence)
             self.clerk(f"{ROLES[actor]}补交了 {len(added)} 份材料：{names}。", step["phase"],added)
         return dict(content=move.speech, reply=reply, topic=topic or None, refs=refs, laws=[])
@@ -485,7 +492,7 @@ class Room:
                                            evidence_retriever=self.retriever,
                                            exclude_case_id=self.case_id)
             steps, web_results = build_tool_steps(
-                self.case, step, self.events, report, bundle,
+                public_case(self.case), step, self.events, report, bundle,
                 web_search=self.web_search, web_cache=self.web_cache)
             if move.provider and (require_model or step["action"] != "source_review"):
                 message = generate(move.provider, step, self.case, self.events, report,
@@ -512,8 +519,13 @@ class Room:
             else:
                 if require_model:
                     raise ProviderError("本轮需要模型发言，请检查服务配置后重试。")
-                message, origin = local_turn(self.case,step,self.events,report), "local"
+                message, origin = local_turn(
+                    role_case(self.case, role) if step["action"] == "statement" else public_case(self.case),
+                    step, self.events, report), "local"
                 message["trace"] = steps
+        if role in ("p", "d") and step["action"] == "statement":
+            key = "plaintiff" if role == "p" else "defendant"
+            self.case = self.case.model_copy(update={key: message["content"], key + "_state": "submitted"})
         if auto_play and role in self.human_seats:
             message["automated_seat"] = True
         novelty = None

@@ -125,7 +125,11 @@ def overview(request: Request):
         """, {"uid": user["id"]}).fetchone()
         documents = db.execute("""
             SELECT m.id, m.filename, m.media_type, m.evidence_code,
-                   c.id AS case_id, c.docket->>'title' AS case_title
+                   c.id AS case_id, c.docket->>'title' AS case_title,
+                   COALESCE((SELECT e->>'submission_state' FROM jsonb_array_elements(COALESCE(c.docket->'evidence','[]'::jsonb)) e
+                             WHERE e->>'id' = m.evidence_code LIMIT 1), 'submitted') AS submission_state,
+                   COALESCE((SELECT e->>'text_review' FROM jsonb_array_elements(COALESCE(c.docket->'evidence','[]'::jsonb)) e
+                             WHERE e->>'id' = m.evidence_code LIMIT 1), 'confirmed') AS text_review
             FROM court_materials m JOIN court_cases c ON c.id=m.case_id
             WHERE c.owner_id=%s
             ORDER BY c.updated_at DESC, m.filename
@@ -141,7 +145,11 @@ def documents(request: Request):
     with database() as db:
         rows = db.execute("""
             SELECT m.id, m.filename, m.media_type, m.evidence_code, m.version,
-                   c.id AS case_id, c.docket->>'title' AS case_title
+                   c.id AS case_id, c.docket->>'title' AS case_title,
+                   COALESCE((SELECT e->>'submission_state' FROM jsonb_array_elements(COALESCE(c.docket->'evidence','[]'::jsonb)) e
+                             WHERE e->>'id' = m.evidence_code LIMIT 1), 'submitted') AS submission_state,
+                   COALESCE((SELECT e->>'text_review' FROM jsonb_array_elements(COALESCE(c.docket->'evidence','[]'::jsonb)) e
+                             WHERE e->>'id' = m.evidence_code LIMIT 1), 'confirmed') AS text_review
             FROM court_materials m JOIN court_cases c ON c.id=m.case_id
             WHERE c.owner_id=%s
             ORDER BY c.updated_at DESC, m.filename

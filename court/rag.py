@@ -587,6 +587,8 @@ def retrieve_for_turn(
     top_cases: int = 2,
 ) -> dict:
     """为当前庭审回合执行三源 + 时间核验 + 对抗式双路 RAG 检索。"""
+    from .evidence_policy import public_case
+    case = public_case(case)
     query = build_query(case, step, history, report)
     case_date = earliest_case_date(case)
     law_ret = get_law_retriever()
@@ -604,6 +606,8 @@ def retrieve_for_turn(
         else []
     )
     ev_hits = evidence_retriever.search(query, top_k=top_chunks, only_long=True) if evidence_retriever else []
+    allowed_ids = {e.id for e in case.evidence}
+    ev_hits = [hit for hit in ev_hits if hit.meta.get("evidence_id") in allowed_ids]
     case_hits = case_ret.search(query, kind=case.kind, exclude_case_id=exclude_case_id, top_k=top_cases) if analytical_role else []
 
     laws = [_format_law_hit(h, case_date, "support") for h in law_hits]

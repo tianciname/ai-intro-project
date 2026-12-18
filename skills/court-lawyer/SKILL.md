@@ -1,7 +1,7 @@
 ---
 name: court-lawyer
 description: 模拟诉讼代理人专用技能：在原告或被告立场上组织主张、举证质证、回应对方论点并进行有效辩论和最后陈述。
-version: 2026-12-16
+version: 2026-12-18
 applies_to: p_lawyer, d_lawyer
 allowed_actions: debate
 required_sections: 职责与边界, 原告代理人, 被告代理人, 举证与质证, 辩论, 最后陈述, 工具使用, 禁止事项, 自我检查
@@ -88,6 +88,12 @@ license: 项目自写；方法论参考见 skills/README.md
 - 禁止人身攻击、威胁、嘲讽或发表与案件无关的言论。
 - 禁止站在法官立场宣布判决，或声称法庭已经采纳本方观点。
 - 禁止在最终 JSON 发言之外附加长篇解释、链接或与当前发言节点无关的内容。
+
+## 运行参考
+
+以下说明由 prompts.py 按动作读取，脚本由 skill_tools.py 在服务端整理；模型不需要访问本机文件。
+- [evidence-review](references/evidence-review.md)
+- [argument-response](references/argument-response.md)
 
 ## 自我检查
 

@@ -10,13 +10,19 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from psycopg.types.json import Jsonb
-from pydantic import Field, ValidationError
+from pydantic import Field
 
 from .accounts import current_user, digest
-from .schemas import Docket, Evidence, Input, Locator, Side
+from .schemas import Docket, Evidence, Input, Locator, Side, FactInterpretation
+from .evidence.visibility import role_case, public_case
+from .evidence.submission import prepare_registration
+from .evidence.api import router as evidence_router, add_interpretation, decide_interpretation
+from .evidence.models import FactDraft, FactDecision
+from .case_access import require_case, require_material, validate_docket
 from .storage import attachments, database, documents
 
 router = APIRouter(prefix="/api/cases")
+router.include_router(evidence_router)
 
 MEDIA_TYPES = {
     ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
@@ -40,29 +46,6 @@ class CaseInput(Input):
 
 class LocatorList(Input):
     locators: list[Locator] = Field(default_factory=list, max_length=20)
-
-
-def require_case(db, case_id, user_id, lock=False):
-    sql = "SELECT * FROM court_cases WHERE id=%s AND owner_id=%s"
-    row = db.execute(sql + (" FOR UPDATE" if lock else ""), (case_id, user_id)).fetchone()
-    if row is None:
-        raise HTTPException(404, "未找到该案件。")
-    return row
-
-
-def require_material(db, case_id, material_id):
-    row = db.execute("SELECT * FROM court_materials WHERE id=%s AND case_id=%s",
-                     (material_id, case_id)).fetchone()
-    if row is None:
-        raise HTTPException(404, "未找到该材料。")
-    return row
-
-
-def validate_docket(data):
-    try:
-        return Docket.model_validate(data)
-    except ValidationError:
-        raise HTTPException(422, "请检查案卷中证据编号、争点和材料数量。") from None
 
 
 @router.get("")
@@ -151,7 +134,8 @@ def create_case(data: CaseInput, user=Depends(current_user)):
     with database() as db:
         db.execute("INSERT INTO court_cases (id,owner_id,seat,docket) VALUES (%s,%s,%s,%s)",
                    (case_id, user["id"], data.seat, Jsonb(docket)))
-    return {"id": case_id, "seat": data.seat, "docket": docket}
+    return {"id": case_id, "seat": data.seat,
+            "docket": role_case(validate_docket(docket), data.seat).model_dump(mode="json")}
 
 
 @router.get("/{case_id}")
@@ -180,7 +164,10 @@ def get_case(case_id: str, user=Depends(current_user)):
             WHERE r.case_id=%s ORDER BY r.created_at DESC
         """, (case_id,)).fetchall()
     item = PRACTICE_CASES.get(row["practice_key"])
-    return {"id": case_id, "seat": row["seat"], "docket": row["docket"], "materials": materials, "runs": runs,
+    visible = role_case(validate_docket(row["docket"]), row["seat"]).model_dump(mode="json")
+    visible_ids = {e["id"] for e in visible["evidence"]}
+    materials = [m for m in materials if not m["evidence_code"] or m["evidence_code"] in visible_ids]
+    return {"id": case_id, "seat": row["seat"], "docket": visible, "materials": materials, "runs": runs,
             "practice": {"key": row["practice_key"], "supplement": {"id": item["supplement"]["id"]}}
             if item else None}
 
@@ -213,13 +200,27 @@ def unlock_practice_supplement(case_id: str, user=Depends(current_user)):
 def update_case(case_id: str, data: CaseInput, user=Depends(current_user)):
     with database() as db:
         row = require_case(db, case_id, user["id"], lock=True)
+        old = validate_docket(row["docket"])
         docket = data.docket.model_copy(update={
-            "evidence": validate_docket(row["docket"]).evidence, "use_model": False,
+            "evidence": old.evidence, "interpretations": old.interpretations, "use_model": False,
         })
+        other = "d" if row["seat"] == "p" else "p"
+        key = "defendant" if other == "d" else "plaintiff"
+        preserved = {other + "_context": getattr(old, other + "_context")}
+        for key_name in ("p_context", "d_context", "p_argument", "d_argument", "p_argument_state", "d_argument_state"):
+            if key_name not in data.docket.model_fields_set:
+                preserved[key_name] = getattr(old, key_name)
+        if getattr(old, key + "_state") == "private":
+            preserved.update({key: getattr(old, key), key + "_state": "private"})
+        if getattr(old, other + "_argument_state") == "private":
+            preserved.update({other + "_argument": getattr(old, other + "_argument"),
+                              other + "_argument_state": "private"})
+        docket = docket.model_copy(update=preserved)
         docket = validate_docket(docket.model_dump(mode="json")).model_dump(mode="json")
         db.execute("UPDATE court_cases SET seat=%s,docket=%s,updated_at=now() WHERE id=%s",
                    (data.seat, Jsonb(docket), case_id))
-    return {"id": case_id, "seat": data.seat, "docket": docket}
+    return {"id": case_id, "seat": data.seat,
+            "docket": role_case(validate_docket(docket), data.seat).model_dump(mode="json")}
 
 
 @router.delete("/{case_id}")
@@ -251,6 +252,10 @@ def export_case(case_id: str, user=Depends(current_user)):
             SELECT c.run_id,c.revision,c.snapshot FROM court_checkpoints c
             JOIN court_runs r ON r.id=c.run_id WHERE r.case_id=%s ORDER BY c.run_id,c.revision
         """, (case_id,)).fetchall()
+    for revision in revisions:
+        snap = dict(revision["snapshot"])
+        snap["docket"] = role_case(validate_docket(snap["docket"]), case["seat"]).model_dump(mode="json")
+        revision["snapshot"] = snap
     return {"case": case, "checkpoints": revisions}
 
 
@@ -298,8 +303,11 @@ async def upload_material(case_id: str, request: Request, user=Depends(current_u
 @router.get("/{case_id}/materials/{material_id}/file")
 def material_file(case_id: str, material_id: str, user=Depends(current_user)):
     with database() as db:
-        require_case(db, case_id, user["id"])
+        case = require_case(db, case_id, user["id"])
         row = require_material(db, case_id, material_id)
+        allowed = {e.id for e in role_case(validate_docket(case["docket"]), case["seat"]).evidence}
+        if row["evidence_code"] and row["evidence_code"] not in allowed:
+            raise HTTPException(404, "未找到当前视角可访问的原件。")
     path = attachments() / row["id"]
     if not path.is_file():
         raise HTTPException(404, "附件文件已不可用。")
@@ -320,7 +328,12 @@ def confirm_material(case_id: str, material_id: str, evidence: Evidence, user=De
         if other or (existing and not row["evidence_code"]):
             raise HTTPException(409, "证据编号已被使用。")
         docket = case["docket"]
-        entry = evidence.model_copy(update={"source": row["filename"]}).model_dump(mode="json")
+        try:
+            normalized = prepare_registration(evidence, filename=row["filename"],
+                                              original=(attachments() / row["id"]).read_bytes())
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        entry = normalized.model_dump(mode="json")
         docket["evidence"] = [item for item in docket["evidence"] if item["id"] != evidence.id] + [entry]
         validate_docket(docket)
         version = row["version"] + 1

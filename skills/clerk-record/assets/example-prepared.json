@@ -1,0 +1,37 @@
+{
+  "checked": true,
+  "event_count": 6,
+  "last_seq": 6,
+  "by_role": {
+    "judge": [
+      1,
+      6
+    ],
+    "p": [
+      2
+    ],
+    "d": [
+      3
+    ],
+    "p_lawyer": [
+      4
+    ],
+    "d_lawyer": [
+      5
+    ]
+  },
+  "by_topic": {
+    "breach": [
+      1,
+      4,
+      5,
+      6
+    ],
+    "loss": []
+  },
+  "unassigned": [
+    2,
+    3
+  ],
+  "written_to_record": false
+}

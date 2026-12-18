@@ -1,3 +1,5 @@
+import {createEvidenceReviewUI} from "./modules/evidence-review.js";
+import {bindMediaLocator} from "./modules/evidence-source.js";
 "use strict";
 
 const main = document.querySelector("#workspace");
@@ -403,6 +405,8 @@ function showCaseForm(saved = null) {
     if (!mine) throw new Error("请填写你方的陈述与诉求。");
     const other = values.other.trim() || "对方陈述目前尚不清楚。";
     const input = {seat: values.seat, docket: {
+      plaintiff_state: values.seat === "p" ? values.mine_state : (docket.plaintiff_state || "submitted"),
+      defendant_state: values.seat === "d" ? values.mine_state : (docket.defendant_state || "submitted"),
       title: values.title, kind: values.kind, occurred: values.occurred || null,
       plaintiff: values.seat === "p" ? mine : other, defendant: values.seat === "d" ? mine : other,
     }};
@@ -418,6 +422,9 @@ function showCaseForm(saved = null) {
     fieldGroup("你在案卷中的主要立场", select("seat", [["p", "原告方"], ["d", "被告方"]], saved?.seat), "仅用于归整双方陈述；开始对话后可扮演任意法庭角色"),
     fieldGroup("你方的陈述和诉求（必填）", area("mine", saved?.seat === "d" ? docket.defendant : docket.plaintiff || "", 8000,
       "按时间顺序写明事实经过、金额与诉讼请求……"), "建议按时间顺序写明经过、金额与诉求，便于与案卷材料对应", "span-2"),
+    fieldGroup("本方陈述范围", select("mine_state", [["private", "先保存为本方草稿"], ["submitted", "已公开提交"]],
+      (saved?.seat === "d" ? docket.defendant_state : docket.plaintiff_state) || "private"),
+      "私有陈述仅本方可见；庭审中本人正式发言后公开。"),
     fieldGroup("你知道的对方说法（选填）", area("other", saved?.seat === "d" ? docket.plaintiff : docket.defendant || "", 8000,
       "如已知对方主张，可在此写明；不清楚可留空……"), "不清楚可留空，后续在对话与材料中补充核实", "span-2")));
   screen("form-screen", heading(saved ? "修改案件信息" : "新建案件", "填写已知事实与诉讼请求；保存后可上传案卷材料并开始角色对话。"),
@@ -507,9 +514,16 @@ async function openLibraryDialog({run, input, selectedRefs, onChange}) {
   const docket = run.docket || {};
   const evidenceById = new Map((docket.evidence || []).map(item => [item.id, item]));
   const currentDocs = allDocs.filter(doc => doc.case_id === state.case?.id);
-  const available = currentDocs.filter(doc => doc.evidence_code && evidenceById.has(doc.evidence_code));
+  const usableEvidence = item => (item?.submission_state || "submitted") === "submitted" &&
+    (item?.text_review || "confirmed") === "confirmed";
+  const docUsable = doc => (doc.submission_state || "submitted") === "submitted" &&
+    (doc.text_review || "confirmed") === "confirmed";
+  const available = currentDocs.filter(doc => doc.evidence_code && evidenceById.has(doc.evidence_code) &&
+    docUsable(doc) && usableEvidence(evidenceById.get(doc.evidence_code)));
+  const restricted = currentDocs.filter(doc => doc.evidence_code &&
+    (evidenceById.has(doc.evidence_code) ? !usableEvidence(evidenceById.get(doc.evidence_code)) : !docUsable(doc)));
   const pending = currentDocs.filter(doc => !doc.evidence_code);
-  const later = currentDocs.filter(doc => doc.evidence_code && !evidenceById.has(doc.evidence_code));
+  const later = currentDocs.filter(doc => doc.evidence_code && !evidenceById.has(doc.evidence_code) && docUsable(doc));
   const otherCount = allDocs.filter(doc => doc.case_id !== state.case?.id).length;
   const list = el("div", {class: "doc-list library-picker-list"});
   const summary = el("span", {class: "section-note"});
@@ -525,7 +539,7 @@ async function openLibraryDialog({run, input, selectedRefs, onChange}) {
     summary.textContent = available.length ? "已引用 " + selectedRefs.size + " / " + available.length + " 份" : "";
     if (!available.length) {
       list.replaceChildren(el("div", {class: "doc-empty"},
-        text("本案材料中还没有已登记为证据的文档。请先在右侧「材料」栏上传文件并点击「登记为证据」，完成后即可在对话中引用。", "muted")));
+        text("本案材料中还没有可引用的公开且文字已核对文档。请先在右侧「材料」栏完成「登记为证据」，并将公开范围设为「正式提交」、文字核对设为「已对照原文核对文字」。", "muted")));
       return;
     }
     list.replaceChildren(...available.map(doc => {
@@ -556,6 +570,21 @@ async function openLibraryDialog({run, input, selectedRefs, onChange}) {
     }));
   };
   const extra = [];
+  if (restricted.length) {
+    extra.push(el("details", {class: "library-extra"},
+      el("summary", {}, "已登记但暂不可引用的文档（" + restricted.length + " 份）"),
+      text("这些材料仍是本方私有或文字尚未核对。请在右侧「材料」栏点击「修改登记信息」，确认公开范围与文字核对后再引用。", "muted"),
+      el("div", {class: "doc-list"}, ...restricted.map(doc => {
+        const evidence = evidenceById.get(doc.evidence_code);
+        const reasons = [(doc.submission_state || "submitted") === "submitted" ? "" : "本方私有",
+          (doc.text_review || "confirmed") === "confirmed" ? "" : "文字待核"].filter(Boolean).join(" · ");
+        return el("div", {class: "doc-row picker-doc-row readonly"},
+          el("span", {class: "doc-kind", "data-kind": fileKindLabel(doc.media_type, doc.filename)}, fileKindLabel(doc.media_type, doc.filename)),
+          el("div", {class: "doc-copy"}, el("strong", {}, doc.filename || "未命名材料"),
+            el("small", {}, (doc.evidence_code || "") + " · " + (evidence?.name || "已登记材料"))),
+          tag(reasons || "待核对", "amber"));
+      }))));
+  }
   if (pending.length) {
     extra.push(el("details", {class: "library-extra"},
       el("summary", {}, "本案待登记材料（" + pending.length + " 份）"),
@@ -579,7 +608,7 @@ async function openLibraryDialog({run, input, selectedRefs, onChange}) {
   const pickerBody = el("div", {class: "library-dialog-body"},
     el("section", {class: "doc-library"},
       el("div", {class: "doc-library-head"}, el("h3", {}, "本对话可引用的文档"), summary),
-      text("以下为本案已登记为证据的材料。点击「引用」后，会在发言中插入《材料名称》，并把材料卡片随发言一起保存。", "muted"),
+      text("以下为本案已登记、已公开提交且文字已核对的材料。点击「引用」后，会在发言中插入《材料名称》，并把材料卡片随发言一起保存。", "muted"),
       list),
     ...extra,
     otherCount ? el("p", {class: "field-hint"},
@@ -753,9 +782,7 @@ async function previewUpload(material, locator = null) {
       const tagName = material.media_type.startsWith("audio/") ? "audio" : "video";
       const player = el(tagName, {src: mediaUrl, controls: "", preload: "metadata", "aria-label": material.filename});
       target.replaceChildren(player);
-      if (locator?.start_ms != null) {
-        player.addEventListener("loadedmetadata", () => { player.currentTime = locator.start_ms / 1000; });
-      }
+      bindMediaLocator(player, locator);
     } else if (material.media_type === "text/plain" || material.media_type === "text/csv" ||
                /\.(txt|csv)$/i.test(material.filename || "")) {
       target.replaceChildren(el("pre", {class: "doc-preview"}, await blob.text()));
@@ -790,9 +817,7 @@ async function openLocator(evidence, locator) {
       el("audio", {src: "/static/exhibits/practice-witness.wav", controls: "", preload: "metadata"}),
       text("定位 · " + locatorLabel(locator), "muted"));
     const player = area.querySelector("audio");
-    if (locator.start_ms != null) {
-      player.addEventListener("loadedmetadata", () => { player.currentTime = locator.start_ms / 1000; });
-    }
+    bindMediaLocator(player, locator);
     return;
   }
   const material = (state.case.materials || []).find(item => item.evidence_code === evidence.id);
@@ -876,7 +901,9 @@ function evidenceEntries(docket, manage = false) {
       el("summary", {}, el("span", {class: "evidence-name"}, item.name),
         el("span", {class: "evidence-tags"},
           kind !== "卷内材料" ? el("span", {class: "evidence-kind"}, kind) : null,
-          el("span", {class: "evidence-side"}, sideName(item.side) + "提交"))),
+          el("span", {class: "evidence-side"}, sideName(item.side) + " · " +
+            (item.submission_state === "private" ? "私有" : "已提交") +
+            (item.text_review === "pending" ? " · 文字待核" : "")))),
       text(item.text, "speech"),
       item.locators?.length ? el("div", {class: "locator-row"}, ...item.locators.map(locator =>
         button(locatorLabel(locator), () => openLocator(item, locator), "locator-chip"))) : null,
@@ -887,12 +914,13 @@ function evidenceEntries(docket, manage = false) {
       fileActions.length ? el("div", {class: "evidence-file"}, ...fileActions) : null,
       manage ? el("div", {class: "evidence-tools"},
         button("标注位置", () => showLocators(item.id), "quiet compact"),
+        button("核对事实解释", () => showFactReview(item.id), "quiet compact"),
         material ? button(material.version ? "修改登记信息" : "登记为证据", () => showConfirmation(material), "quiet compact") : null,
         manage && state.run && !state.run.result && state.run.revision < (state.run.total || 0)
           ? button("排除并分支", () => forkEvidence(item.id, "exclude_evidence"), "quiet compact") : null) : null);
     return el("section", {class: "evidence-line", "data-evidence": item.id}, row);
   });
-  const pending = (saved.materials || []).filter(material => !material.evidence_code ||
+  const pending = (state.run ? [] : (saved.materials || [])).filter(material => !material.evidence_code ||
     !saved.docket.evidence.some(item => item.id === material.evidence_code));
   return [...materials, ...pending.map(material => {
     const playable = /^(image|audio|video|application\/pdf|text\/|application\/csv)/.test(material.media_type || "");
@@ -911,53 +939,14 @@ function publicThumbnail(asset) {
   thumbnail.append(el("img", {src: asset.path, alt: "", loading: "lazy"}));
   return thumbnail;
 }
-function showConfirmation(material, extracted = "") {
-  const docket = state.case.docket;
-  const evidence = docket.evidence.find(item => item.id === material.evidence_code);
-  const next = ["", ...docket.evidence.map(item => Number(item.id.slice(1)))].reduce((a, b) => Math.max(a, b), 0) + 1;
-  const evidenceId = evidence?.id || "E" + String(next).padStart(2, "0");
-  const topicChoices = state.config.groups[docket.kind].map(key => [key, state.config.topics[key].title]);
-  const selectedTopics = new Set(evidence?.topics || []);
-  const topicBoxes = el("div", {class: "topic-choices"}, ...topicChoices.map(([key, title]) => {
-    const box = el("input", {type: "checkbox", name: "topic", value: key, ...(selectedTopics.has(key) ? {checked: ""} : {})});
-    return el("label", {class: "check-row compact-check"}, box, el("span", {class: "check-copy"}, el("strong", {}, title)));
-  }));
-  const submit = form("确认登记为证据", async data => {
-    const input = Object.fromEntries(data);
-    input.topics = [...new Set(data.getAll("topic").map(String).filter(Boolean))].slice(0, 5);
-    delete input.topic;
-    input.status = input.status || "pending";
-    await post(caseUrl() + "/materials/" + material.id + "/confirm", input);
-    await openCase(state.case.id);
-  },
-  el("input", {type: "hidden", name: "id", value: evidenceId}),
-  label("材料名称", field("name", evidence?.name || material.filename.slice(0, 80), "text", 80)),
-  label("提交方", select("side", [["p", "原告"], ["d", "被告"]], evidence?.side || state.case.seat)),
-  label("材料类型", select("category", [["material", "一般证据"], ["witness", "证人陈述"],
-    ["expert", "鉴定意见"]], evidence?.category)),
-  el("div", {class: "field-group"}, el("span", {class: "field-title"}, "核验状态"),
-    select("status", [["pending", "待核对"], ["checked", "已核对原件"], ["disputed", "存在争议"]],
-      evidence?.status || "pending")),
-  el("div", {class: "field-group span-2"}, el("span", {class: "field-title"}, "关联争点（可多选）"), topicBoxes),
-  label("证明方向", select("direction", [["support", "支持"], ["against", "反驳"]], evidence?.direction)),
-  label("同源分组（同一来源拆成多份时填相同组名，评分时合并去重）",
-    field("source_group", evidence?.source_group || "", "text", 60)),
-  label("核对过的原文或摘要", area("text", extracted || evidence?.text || "")));
-  const controls = [button("返回", () => openCase(state.case.id))];
-  if (/\.(png|jpe?g|webp|bmp|pdf)$/i.test(material.filename)) {
-    controls.push(button("提取文字", async () => {
-      const result = await waitJob({kind: "ocr", material_id: material.id});
-      showConfirmation(material, result.text);
-      showNotice("请将提取结果与原件核对后再登记。");
-    }));
-  }
-  if (material.version && /\.csv$/i.test(material.filename)) {
-    controls.push(button("核对流水金额", () => showCalculation(material, "transfers")),
-      button("整理时间线", () => showCalculation(material, "timeline")));
-  }
-  screen("form-screen", heading("登记证据", material.filename, null),
-    panel("paper-form", text("核对材料内容后，指定提交方、材料类型和关联争点。登记后，对话中提到它时会显示具体名称。", "muted"), submit, actions(...controls)));
+let evidenceUI;
+function getEvidenceUI() {
+  return evidenceUI ||= createEvidenceReviewUI({state, area, post, caseUrl, refreshCase, showNotice,
+    panel, el, text, actions, button, openLocator, previewUpload, openMedia, form, label,
+    select, screen, heading, openCase, locatorLabel, field, waitJob, showCalculation});
 }
+function showFactReview(id) { return getEvidenceUI().showFactReview(id); }
+function showConfirmation(material, extracted = "") { return getEvidenceUI().showConfirmation(material, extracted); }
 async function waitJob(data) {
   const base = caseUrl();
   const queued = await post(base + "/jobs", data);
@@ -1008,7 +997,7 @@ function lawVersionRow(versions) {
         item.status === "current" ? "green" : "amber"),
       text(item.note || "", "muted"))));
 }
-const ackNames = {pending: "疑似自认 · 待人工核验", confirmed: "已人工确认构成自认", rejected: "已人工驳回自认提示"};
+const ackNames = {pending: "疑似自认 · 待人工核验", confirmed: "历史自认标注，仍需核对适用条件", rejected: "已人工驳回自认提示"};
 function scorePanel(score) {
   if (!score) return null;
   const dims = score.dimensions || {};
@@ -1283,6 +1272,7 @@ function renderMessage(event, run, node) {
     meta,
     speechBody(event, run.docket),
     renderAttachments(event, run),
+    getEvidenceUI().renderFactReferences(event, run),
     event.analysis_summary ? el("details", {class: "msg-basis"},
       el("summary", {}, "查看这轮的依据"),
       text(humanizeText(event.analysis_summary, run.docket), "muted")) : null,
@@ -1787,14 +1777,14 @@ function ackReviewPanel(caseData, report) {
     await openCase(caseData.id);
   };
   return panel("ack-review", el("h2", {}, "疑似自认复核"),
-    text("陈述中疑似承认对己不利事实的内容，需要由你确认或驳回；未经确认不按自认认定。", "muted"),
+    text("这是从陈述中检测到的线索，不自动认定法律上的自认。请先核对原话及对应材料；有附件依据时，在材料的“核对事实解释”中建立原文关联。", "muted"),
     ...rows.map(finding => el("div", {class: "ack-item"},
       el("div", {class: "row"}, el("strong", {}, finding.title),
         tag(ackNames[finding.ack_status] || finding.ack_status,
           finding.ack_status === "confirmed" ? "green" : finding.ack_status === "pending" ? "amber" : "")),
       finding.acknowledgment ? text("原话：" + finding.acknowledgment) : null,
       el("div", {class: "actions"},
-        finding.ack_status === "pending" ? button("确认构成自认", () => apply(finding.key, "confirmed")) : null,
+        finding.ack_status === "pending" ? button("核对陈述和原始依据", () => showCaseForm(caseData)) : null,
         finding.ack_status === "pending" ? button("驳回自认提示", () => apply(finding.key, "rejected")) : null,
         finding.ack_status !== "pending" ? button("恢复待核", () => apply(finding.key, null), "quiet") : null))));
 }

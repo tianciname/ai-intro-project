@@ -134,6 +134,7 @@ class WorkspaceAcceptance(unittest.TestCase):
         self.post(f"{self.base}/materials/{material}/confirm", {
             "id": "E01", "name": "转账明细", "side": "p", "text": "确认有两笔转账。",
             "topics": ["delivery"], "status": "checked",
+            "submission_state": "submitted", "text_review": "confirmed",
         })
         child = self.post(run_path + "/fork", {
             "revision": 1, "mode": "add_evidence", "value": "E01",
@@ -190,9 +191,12 @@ class WorkspaceAcceptance(unittest.TestCase):
         self.post(f"{self.base}/materials/{material}/confirm", {
             "id": "E01", "name": "转账凭证", "side": "p", "text": "凭证显示已转账一千元。",
             "topics": ["delivery"], "status": "checked",
+            "submission_state": "submitted", "text_review": "confirmed",
         })
         library = self.client.get("/api/account/documents").json()["documents"]
         self.assertEqual(library[0]["evidence_code"], "E01")
+        self.assertEqual(library[0]["submission_state"], "submitted")
+        self.assertEqual(library[0]["text_review"], "confirmed")
         run = self.post(self.base + "/runs", {"rounds": 1}, 201)
         path = f"{self.base}/runs/{run['id']}"
         while not run["waiting"] and not run["result"]:
@@ -245,7 +249,8 @@ class WorkspaceAcceptance(unittest.TestCase):
         simulated = [event for event in restored["events"] if event.get("automated_seat")]
         self.assertTrue(simulated)
         self.assertTrue(all(event["role"] == "p" and event["origin"] == "model" for event in simulated))
-        self.assertEqual(restored["docket"]["plaintiff"], DOCKET["plaintiff"])
+        self.assertEqual(restored["docket"]["plaintiff"], simulated[-1]["content"])
+        self.assertEqual(restored["docket"]["plaintiff_state"], "submitted")
         self.assertEqual(restored["result"]["opinion"], "请核对双方已经提交的记录。")
         self.assertEqual(restored["result"]["verdict"][0]["outcome"], "undetermined")
         self.assertEqual(restored["result"]["verdict"][0]["claim"], "归还借款本金")

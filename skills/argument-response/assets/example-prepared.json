@@ -1,0 +1,16 @@
+{
+  "role": "d_lawyer",
+  "candidates": [
+    {
+      "seq": 2,
+      "role": "p_lawyer",
+      "content": "E01约定交付两台设备，E02尚不能说明全部设备交付完毕。",
+      "topic": "delivery",
+      "refs": [
+        "E01",
+        "E02"
+      ]
+    }
+  ],
+  "latest_opponent_seq": 2
+}

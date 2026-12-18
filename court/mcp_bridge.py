@@ -5,6 +5,7 @@ from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 
 from .accounts import digest
+from .evidence_policy import public_case
 from .jobs import calculate_file
 from .research import compare_version, local_laws, search_docket
 from .storage import database
@@ -51,6 +52,8 @@ def analyze_confirmed_csv(evidence_code: str, recipe: str) -> dict:
         raise ValueError("请选择 transfers 或 timeline。")
     with database() as db:
         case = scoped_case(db)
+        if evidence_code not in {e.id for e in public_case(validate_docket(case["docket"])).evidence}:
+            raise ValueError("该材料尚未提交或文字尚未核对。")
         material = db.execute("""
             SELECT id FROM court_materials WHERE case_id=%s AND evidence_code=%s
             AND version>0 AND media_type='text/csv'
