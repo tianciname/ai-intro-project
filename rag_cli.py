@@ -333,6 +333,7 @@ def cmd_serve(args) -> int:
                 "*.pinggy-free.link",
                 "*.pinggy.link",
                 "*.tunnelmole.net",
+                "*.loca.lt",
             ]
         os.environ["COURT_ALLOWED_HOSTS"] = ",".join(dict.fromkeys(item for item in allowed if item))
     if args.lan:
