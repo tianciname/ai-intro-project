@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from pathlib import Path
 import subprocess
@@ -69,18 +70,72 @@ EXAMPLES = [Docket.model_validate(c) for c in load_data("examples.json")]
 PUBLIC = {c["id"]: c for c in load_data("casebook.json") + load_data("public_cases.json")}
 
 
+logger = logging.getLogger("uvicorn.error")
+
+
+def _normalized_host(value):
+    host = (value or "").strip().lower()
+    if not host:
+        return ""
+    if host.startswith("["):
+        end = host.find("]")
+        if end > 0 and host[end + 1:].startswith(":"):
+            port = host[end + 2:]
+            if port in ("80", "443"):
+                return host[:end + 1]
+        return host
+    name, sep, port = host.rpartition(":")
+    if sep and port in ("80", "443") and name:
+        return name
+    return host
+
+
+def _is_allowed_tunnel_host(host):
+    patterns = [item.strip().lower() for item in os.getenv("COURT_ALLOWED_HOSTS", "").split(",") if item.strip()]
+    for pattern in patterns:
+        if pattern.startswith("*.") and host.endswith(pattern[1:]) and host != pattern[2:]:
+            return True
+        if pattern == host:
+            return True
+    return False
+
+
+def _trusted_origin(request, origin, host):
+    origin = (origin or "").strip()
+    if not origin:
+        return True
+    if origin.lower() == "null":
+        # 沙箱 iframe 或隐私浏览器可能发送 Origin: null；必须同时带自定义头才放行。
+        return request.headers.get("x-court") == "1"
+    parsed = urlsplit(origin)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False
+    origin_host = _normalized_host(parsed.netloc)
+    host_norm = _normalized_host(host)
+    if origin_host and origin_host == host_norm:
+        return True
+    forwarded = _normalized_host(request.headers.get("x-forwarded-host", "").split(",")[0])
+    if forwarded and origin_host == forwarded:
+        return True
+    # 少数内网穿透或反向代理会把 Host 改写成回环地址；此时才允许来自已配置隧道域名的同站请求。
+    loopback = {"127.0.0.1", "localhost", "[::1]"}
+    if host_norm in loopback and _is_allowed_tunnel_host(origin_host.split(":")[0]):
+        return True
+    return False
+
+
 @app.middleware("http")
 async def local(request: Request, call_next):
     if request.method in {"POST", "PUT", "DELETE", "PATCH"}:
         origin = request.headers.get("origin")
         host = request.headers.get("host", "").strip().lower()
         # 内网穿透/反向代理会终止 TLS，Origin 的协议可能是 https 而后端看到 http；
-        # 只比较主机（含端口）是否与 Host 一致，跨站 Origin 仍会被拒绝。
-        if origin:
-            origin_host = urlsplit(origin).netloc.strip().lower()
-            if not host or origin_host != host:
-                return JSONResponse({"detail": "仅接受本地工作台发起的请求。"}, status_code=403)
-        if request.headers.get("x-court") != "1":
+        # 允许默认端口写法差异，并兼容把 Host 改写为回环地址的隧道代理；跨站 Origin 仍会被拒绝。
+        origin_ok = _trusted_origin(request, origin, host)
+        if not origin_ok or (request.headers.get("x-court") != "1" and not (origin and origin.strip())):
+            logger.warning("denied request path=%s origin=%r host=%r xcourt=%r ua=%r",
+                           request.url.path, origin, host, request.headers.get("x-court"),
+                           request.headers.get("user-agent"))
             return JSONResponse({"detail": "仅接受本地工作台发起的请求。"}, status_code=403)
         length = request.headers.get("content-length", "")
         limit = ocr.MAX_BYTES if request.url.path == "/api/ocr" else 1_500_000
