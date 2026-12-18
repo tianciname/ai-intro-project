@@ -57,7 +57,7 @@ if __name__ == "__main__":
         if args.tunnel:
             allowed += ["*.lhr.life", "*.localhost.run", "*.trycloudflare.com",
                         "*.pinggy.net", "*.pinggy-free.link", "*.pinggy.link",
-                        "*.tunnelmole.net"]
+                        "*.tunnelmole.net", "*.loca.lt"]
         os.environ["COURT_ALLOWED_HOSTS"] = ",".join(dict.fromkeys(item for item in allowed if item))
     if args.lan:
         addresses = local_ipv4_addresses()
