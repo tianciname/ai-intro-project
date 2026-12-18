@@ -110,6 +110,30 @@ def me(request: Request):
     return current_user(request)
 
 
+@router.get("/overview")
+def overview(request: Request):
+    """账号级资料概览：案卷、对话与已归集材料。仅读取当前账号自己的数据。"""
+    user = current_user(request)
+    with database() as db:
+        counts = db.execute("""
+            SELECT
+                (SELECT count(*) FROM court_cases WHERE owner_id=%(uid)s) AS cases,
+                (SELECT count(*) FROM court_runs r JOIN court_cases c ON c.id=r.case_id
+                  WHERE c.owner_id=%(uid)s) AS runs,
+                (SELECT count(*) FROM court_materials m JOIN court_cases c ON c.id=m.case_id
+                  WHERE c.owner_id=%(uid)s) AS materials
+        """, {"uid": user["id"]}).fetchone()
+        documents = db.execute("""
+            SELECT m.id, m.filename, m.media_type, m.evidence_code,
+                   c.id AS case_id, c.docket->>'title' AS case_title
+            FROM court_materials m JOIN court_cases c ON c.id=m.case_id
+            WHERE c.owner_id=%s
+            ORDER BY c.updated_at DESC, m.filename
+            LIMIT 8
+        """, (user["id"],)).fetchall()
+    return {"account": user, "counts": counts, "documents": documents}
+
+
 @router.post("/logout")
 def logout(request: Request, response: Response):
     token = request.cookies.get(COOKIE)
