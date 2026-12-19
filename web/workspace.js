@@ -1,5 +1,7 @@
 import {createEvidenceReviewUI} from "./modules/evidence-review.js";
 import {bindMediaLocator} from "./modules/evidence-source.js";
+import {createAssistant} from "./assistant.js";
+import {createModelSettings} from "./model-settings.js";
 "use strict";
 
 const main = document.querySelector("#workspace");
@@ -10,7 +12,13 @@ const stages = document.querySelector("#rail-stages");
 const railHelp = document.querySelector("#rail-help");
 const railAccount = document.querySelector("#rail-account");
 const railNew = document.querySelector("#rail-new");
+const railAssistant = document.querySelector("#rail-assistant");
+const railModel = document.querySelector("#rail-model");
 const state = {user: null, config: null, case: null, run: null, sideTab: "proofs", automation: null, overview: null};
+const isGuestUser = user => String(user?.email || "").endsWith("@guest.local");
+const userDisplayName = user => isGuestUser(user) ? "演示空间" : (user?.email || "我");
+let assistant = null;
+let modelSettings = null;
 let mediaUrl, mediaRequest;
 
 function el(tag, attrs = {}, ...children) {
@@ -50,6 +58,7 @@ function screen(name, ...children) {
   main.replaceChildren(...children.filter(child => child !== null && child !== undefined));
   if (name !== "chat-screen") stages.replaceChildren();
   if (reset) main.scrollTop = 0;
+  if (assistant) assistant.sync();
 }
 function anchorButton(title, work) { return button(title, work, "quiet"); }
 const field = (name, value = "", type = "text", max = 8000, placeholder = "") =>
@@ -245,30 +254,50 @@ function runOriginText(item, runs = state.case?.runs || []) {
   return "源自「" + parentName + "」· " + branchLabel(item.change);
 }
 
+function modelStatusButton() {
+  const model = state.config?.model || {};
+  const ready = Boolean(model.available);
+  const label = ready
+    ? (model.external ? "云端模型" : "本地模型") + " · " + model.model
+    : "模型未配置 · 前往设置";
+  const node = el("button", {
+    type: "button", class: "rail-model-chip" + (ready ? " ready" : " warn"),
+    title: ready ? "当前模型：" + model.model + "。点击调整模型服务。" : "尚未配置模型，点击打开模型设置。",
+  }, el("span", {class: "model-chip-dot", "aria-hidden": "true"}), el("span", {class: "model-chip-copy"}, label));
+  node.addEventListener("click", handler(() => modelSettings?.open()));
+  return node;
+}
 function navigation() {
   if (!state.user) {
     account.replaceChildren();
     railNew.replaceChildren();
+    railAssistant.replaceChildren();
     railHelp.replaceChildren();
+    railModel.replaceChildren();
     railAccount.replaceChildren();
     stages.replaceChildren();
     return;
   }
   account.replaceChildren(button("我的案件", listCases, "nav-link" + (state.case ? "" : " active")));
   if (state.case) {
-    railNew.replaceChildren(button("＋ 新对话", () => openNewConversationDialog(), "rail-primary"));
+    railNew.replaceChildren();
+    railAssistant.replaceChildren(button("AI 助手 · 研判本案", () => assistant?.openAsk(), "rail-assistant-btn secondary"));
   } else {
-    railNew.replaceChildren(button("＋ 新建案件", () => showCaseForm(), "rail-primary"));
+    railAssistant.replaceChildren(button("AI 助手 · 口述建卷", () => assistant?.openIntake(), "rail-assistant-btn rail-primary"));
+    railNew.replaceChildren(button("手动新建案件", () => showCaseForm(), "rail-secondary"));
   }
   railHelp.replaceChildren(button("使用指南", openGuideDialog, "rail-guide"));
-  const initial = (state.user.email || "我").slice(0, 1).toUpperCase();
+  railModel.replaceChildren(modelStatusButton());
+  const guest = isGuestUser(state.user);
+  const displayName = userDisplayName(state.user);
+  const initial = guest ? "演" : (state.user.email || "我").slice(0, 1).toUpperCase();
   const accountCard = el("button", {
     type: "button", class: "rail-account-card",
-    title: "账号与资料空间 · " + state.user.email,
-    "aria-label": "打开账号与资料空间",
+    title: (guest ? "演示空间与资料" : "账号与资料空间 · " + state.user.email),
+    "aria-label": "打开演示空间与资料",
   },
     el("span", {class: "rail-avatar", "aria-hidden": "true"}, initial),
-    el("span", {class: "rail-user-copy"}, el("strong", {}, state.user.email), el("small", {}, "账号与资料空间")),
+    el("span", {class: "rail-user-copy"}, el("strong", {}, displayName), el("small", {}, guest ? "演示空间与资料" : "账号与资料空间")),
     el("span", {class: "rail-account-more", "aria-hidden": "true"}, "›"));
   accountCard.addEventListener("click", handler(() => openAccountDialog()));
   railAccount.replaceChildren(accountCard);
@@ -307,13 +336,13 @@ function showLogin(register = false, reset = false) {
   screen("auth-screen", el("div", {class: "auth-layout"},
     el("section", {class: "auth-hero"},
       el("div", {class: "hero-copy"},
-        el("span", {class: "hero-badge"}, "听讼 · 对话式法庭"),
-        el("h2", {}, "以对话推演庭审，", el("br"), "以分支验证判断"),
-        text("面向法律实务与教学研究的对话式模拟法庭工作台。导入案卷材料，由你扮演一名法庭角色，其余角色由 AI 演绎；支持从任意节点改写陈述或分支重审。")),
+        el("span", {class: "hero-badge"}, "听讼 · 多智能体诉讼决策"),
+        el("h2", {}, "以对抗推演庭审，", el("br"), "以分支验证判断"),
+        text("面向法律实务与教学研究的多智能体诉讼决策工作台。整理案卷后，由你选择参与的法庭角色，其余角色由 AI 扮演并围绕证据与法条展开对抗；可从任意节点改写陈述或分支重审，比较判断差异。")),
       el("ul", {class: "hero-steps"},
-        ...[["整理案卷", "录入案件事实，上传图片、音频、文档等证据材料"],
-            ["选择角色", "每段对话由你扮演一名法庭角色，其余角色由 AI 演绎"],
-            ["分支推演", "在任意发言节点改写陈述或重新庭审，生成可对比的新分支"]].map(([title, note]) =>
+        ...[["整理案卷", "口述经过或上传材料，由助手整理为规范案卷；亦可手动录入"],
+            ["多智能体博弈", "每段对话由你扮演一名角色，其余角色由 AI 演绎并展开对抗"],
+            ["分支验证", "在任意发言节点改写陈述或重新庭审，生成可对比的新分支"]].map(([title, note]) =>
           el("li", {}, el("strong", {}, title), el("span", {}, note)))),
       button("查看使用指南 →", openGuideDialog, "hero-demo-link")),
     section));
@@ -335,66 +364,98 @@ async function listCases() {
   state.overview = overview;
   const totalConversations = cases.reduce((total, item) => total + (Number(item.runs) || 0), 0);
   const materialCount = overview?.counts?.materials;
-  const stat = (labelText, value) => el("div", {class: "dashboard-stat"},
-    el("span", {}, labelText), el("strong", {}, value === undefined || value === null ? "—" : String(value)));
-  const spaceButton = el("button", {type: "button", class: "dashboard-space", title: "查看账号与个人文档空间"},
-    el("span", {class: "space-dot", "aria-hidden": "true"}),
-    el("span", {class: "space-copy"}, el("strong", {}, "个人文档空间"), el("small", {}, "随账号关联 · 查看已归集材料")),
+  const stat = (labelText, value, hint) => el("div", {class: "wb-metric"},
+    el("strong", {}, value === undefined || value === null ? "—" : String(value)),
+    el("span", {class: "wb-metric-label"}, labelText),
+    hint ? el("small", {}, hint) : null);
+  const spaceButton = el("button", {type: "button", class: "wb-space-link", title: "查看演示空间与个人文档空间"},
+    el("span", {class: "space-copy"}, el("strong", {}, "个人文档空间"), el("small", {}, "已归集材料随演示空间保存")),
     el("span", {class: "space-arrow", "aria-hidden": "true"}, "→"));
   spaceButton.addEventListener("click", handler(() => openAccountDialog()));
-  const overviewStrip = el("section", {class: "dashboard-stats", "aria-label": "工作台概览"},
-    stat("案件", cases.length),
-    stat("对话", totalConversations),
-    stat("已归集材料", materialCount),
+  const overviewStrip = el("section", {class: "wb-metrics", "aria-label": "工作台概览"},
+    stat("案件", cases.length, "已建档"),
+    stat("推演对话", totalConversations, "含分支"),
+    stat("归集材料", materialCount, "随案件保存"),
     spaceButton);
-  const caseRows = cases.length ? cases.map(item => el("article", {class: "case-row"},
+
+  const hero = el("section", {class: "wb-hero"},
+    el("div", {class: "wb-hero-main"},
+      el("span", {class: "eyebrow"}, "听讼 · 多智能体诉讼决策"),
+      el("h1", {}, "从事实出发，", el("br"), "推演每一种诉讼选择的后果"),
+      el("p", {class: "wb-lede"},
+        "面向当事人、代理人与法律研究者的诉讼决策工作台。整理案卷后，由多个智能体分别扮演审判者、双方当事人及代理人，围绕证据与法条展开对抗式庭审；可从任意节点分支重审，比较不同陈述与材料对判断的影响。"),
+      el("div", {class: "wb-hero-actions"},
+        button("口述案情，整理案卷", () => assistant?.openIntake(), "primary wb-btn-lg"),
+        button("载入演示案例", () => assistant?.openDemo(), "secondary wb-btn-lg"),
+        button("手动新建案件", () => showCaseForm(), "quiet wb-btn-lg")),
+      el("p", {class: "wb-demo-hint"}, "演示案例含一段第一人称口述稿，以及借条、转账回单、聊天记录、催款函等合成材料，可一键交给助手整理。")),
+    el("aside", {class: "wb-hero-aside", "aria-label": "推演流程"},
+      el("div", {class: "wb-flow-card"},
+        el("span", {class: "wb-flow-kicker"}, "推演方法"),
+        el("h2", {}, "从案卷到可验证的判断"),
+        el("ol", {class: "wb-flow"},
+          el("li", {}, el("span", {class: "wb-flow-num"}, "01"), el("div", {}, el("strong", {}, "案卷整理"),
+            el("p", {}, "口述经过与材料，助手整理当事人、诉求与证据。"))),
+          el("li", {}, el("span", {class: "wb-flow-num"}, "02"), el("div", {}, el("strong", {}, "多智能体博弈"),
+            el("p", {}, "不同角色依各自立场举证、质证与辩论，而非单轮问答。"))),
+          el("li", {}, el("span", {class: "wb-flow-num"}, "03"), el("div", {}, el("strong", {}, "决策与验证"),
+            el("p", {}, "查看争点评分与依据，改变一处事实或材料，观察结论如何变化。")))))));
+
+  const caseCards = cases.length ? cases.map(item => el("article", {class: "case-row"},
     el("span", {class: "case-icon", "aria-hidden": "true"}, "卷"),
     el("div", {class: "case-name"},
       el("h3", {}, item.title),
       el("div", {class: "meta"},
         tag(kindNames[item.kind] || "民事争议"),
         tag("主要立场：" + sideName(item.seat)),
-        el("span", {class: "meta-dot"}, item.runs ? item.runs + " 段对话" : "暂无对话"))),
-    button("进入案件", () => openCase(item.id), "secondary"))) :
+        el("span", {class: "meta-dot"}, item.runs ? item.runs + " 段推演对话" : "尚未开始推演"))),
+    button("进入案件", () => openCase(item.id), "secondary case-enter"))) :
     [el("div", {class: "empty-state"},
       el("strong", {}, "暂无案件"),
-      text("新建案件并填写事实与诉求，或从下方示例案卷开始体验。", "muted"),
-      button("＋ 新建案件", () => showCaseForm(), "primary"))];
+      text("可让助手根据口述与材料整理案卷，或手动填写事实与诉求。", "muted"),
+      actions(button("口述案情，整理案卷", () => assistant?.openIntake(), "primary"),
+        button("手动新建案件", () => showCaseForm(), "secondary")))];
+
+  const practiceCard = (item, index) => {
+    const owned = cases.find(saved => saved.practice_key === item.key);
+    return panel("practice-card" + (item.featured ? " featured" : ""),
+      el("div", {class: "practice-top"},
+        el("span", {class: "practice-index"}, String(index + 1).padStart(2, "0")),
+        tag(item.label, "green"),
+        item.featured ? tag("推荐", "amber") : null,
+        owned ? tag("已在案件列表", "green") : null),
+      el("h3", {}, item.question),
+      text(item.summary, "muted"),
+      item.features?.length ? el("div", {class: "practice-features"}, ...item.features.slice(0, 5).map(name => tag(name))) : null,
+      el("div", {class: "practice-foot"},
+        el("span", {class: "practice-stance"}, "主要立场：" + sideName(item.seat)),
+        button(owned ? (owned.runs ? "继续推演" : "进入案卷") :
+          (item.featured ? "创建演示案卷" : "创建案卷"), async () => {
+          const result = await post("/api/cases/practice/" + item.key);
+          await openCase(result.id);
+          if (!state.run && state.case?.practice) openNewConversationDialog();
+        }, owned ? "secondary" : item.featured ? "primary" : "secondary")));
+  };
+  const visiblePractice = templates.slice(0, 3);
+  const morePractice = templates.slice(3);
+
   screen("dashboard",
-    heading("工作台", "管理案件、案卷材料与多角色对话分支。",
-      el("div", {class: "heading-actions"},
-        button("使用指南", openGuideDialog, "secondary"),
-        button("＋ 新建案件", () => showCaseForm(), "primary"))),
+    hero,
     overviewStrip,
-    el("section", {class: "saved-cases", "aria-label": "我的案件"},
-      el("div", {class: "section-heading"},
-        el("h2", {}, "我的案件"),
-        el("span", {class: "section-note"}, cases.length ? "共 " + cases.length + " 个案件 · " + totalConversations + " 段对话" : "尚未创建案件")),
-      panel("case-list", ...caseRows)),
-    el("section", {class: "practice-section", "aria-label": "示例案卷"},
-      el("div", {class: "section-heading"},
-        el("h2", {}, "示例案卷"),
-        el("span", {class: "section-note"}, "内置示范案卷与配套材料，可直接创建并进入角色对话。")),
-      el("div", {class: "practice-grid"}, ...templates.map((item, index) => {
-        const owned = cases.find(saved => saved.practice_key === item.key);
-        return panel("practice-card" + (item.featured ? " featured" : ""),
-          el("div", {class: "practice-top"},
-            el("span", {class: "practice-index"}, String(index + 1).padStart(2, "0")),
-            tag(item.label, "green"),
-            item.featured ? tag("推荐", "amber") : null,
-            owned ? tag("已在案件列表", "green") : null),
-          el("h3", {}, item.question),
-          text(item.summary, "muted"),
-          item.features?.length ? el("div", {class: "practice-features"}, ...item.features.map(name => tag(name))) : null,
-          el("div", {class: "practice-foot"},
-            el("span", {class: "practice-stance"}, "主要立场：" + sideName(item.seat)),
-            button(owned ? (owned.runs ? "继续对话" : "进入案卷") :
-              (item.featured ? "创建演示案卷" : "创建案卷"), async () => {
-              const result = await post("/api/cases/practice/" + item.key);
-              await openCase(result.id);
-              if (!state.run && state.case?.practice) openNewConversationDialog();
-            }, owned ? "secondary" : item.featured ? "primary" : "secondary")));
-      }))));
+    el("section", {class: "wb-section saved-cases", "aria-label": "我的案件"},
+      el("div", {class: "section-heading wb-section-head"},
+        el("div", {}, el("h2", {}, "我的案件"),
+          el("span", {class: "section-note"}, cases.length ? "共 " + cases.length + " 个案件 · " + totalConversations + " 段推演对话" : "尚未创建案件")),
+        button("＋ 新建案件", () => showCaseForm(), "secondary compact")),
+      cases.length ? el("div", {class: "wb-case-list"}, ...caseCards) : panel("case-list wb-empty-cases", ...caseCards)),
+    el("section", {class: "wb-section practice-section", "aria-label": "示例案卷"},
+      el("div", {class: "section-heading wb-section-head"},
+        el("div", {}, el("h2", {}, "示例案卷"),
+          el("span", {class: "section-note"}, "内置示范案卷与配套材料，可直接创建并进入多角色推演。"))),
+      el("div", {class: "practice-grid wb-practice-grid"}, ...visiblePractice.map(practiceCard)),
+      morePractice.length ? el("details", {class: "wb-more-practice"},
+        el("summary", {}, "展开其余 " + morePractice.length + " 个示例案卷"),
+        el("div", {class: "practice-grid wb-practice-grid"}, ...morePractice.map((item, i) => practiceCard(item, i + 3)))) : null));
 }
 function showCaseForm(saved = null) {
   const docket = saved?.docket || {};
@@ -427,7 +488,11 @@ function showCaseForm(saved = null) {
       "私有陈述仅本方可见；庭审中本人正式发言后公开。"),
     fieldGroup("你知道的对方说法（选填）", area("other", saved?.seat === "d" ? docket.plaintiff : docket.defendant || "", 8000,
       "如已知对方主张，可在此写明；不清楚可留空……"), "不清楚可留空，后续在对话与材料中补充核实", "span-2")));
-  screen("form-screen", heading(saved ? "修改案件信息" : "新建案件", "填写已知事实与诉讼请求；保存后可上传案卷材料并开始角色对话。"),
+  screen("form-screen", heading(saved ? "修改案件信息" : "新建案件", "填写已知事实与诉讼请求；保存后可上传案卷材料并开始角色推演。"),
+    panel("wb-assistant-hint",
+      el("div", {}, el("strong", {}, "可由助手根据口述与材料代为整理"),
+        text("若不希望逐项填写，可直接陈述经过并上传材料，由助手整理后再进入核对；手动填写同样保留。", "muted")),
+      button("交给助手整理", () => assistant?.openIntake(), "secondary compact")),
     panel("paper-form", submit, actions(anchorButton("取消并返回", () => saved ? openCase(saved.id) : listCases()))));
 }
 function fieldGroup(title, input, note = "", className = "") {
@@ -438,11 +503,11 @@ function fieldGroup(title, input, note = "", className = "") {
 function openGuideDialog() {
   const steps = [
     {title: "建立案件",
-      summary: "在工作台点击「新建案件」，填写案由、关键事实发生日、主要立场与双方陈述；也可直接选择「示例案卷」创建演示案件。",
-      note: "关键事实发生日用于匹配法条版本；主要立场仅用于归整双方陈述。"},
+      summary: "点击「AI 助手 · 口述建卷」，直接陈述经过并上传材料，由助手整理当事人、事实、诉求与证据；也可点击「手动新建案件」逐项填写，或从示例案卷开始。",
+      note: "关键事实发生日用于匹配法条版本；主要立场用于归整双方陈述。"},
     {title: "整理案卷材料",
-      summary: "进入案件后，在右侧「材料」栏上传图片、音频、PDF、CSV、TXT 等文件，并在「证据」栏登记证明目的、争点与核验状态；也可在左下角「账号与资料空间」选择案件后直接上传。",
-      note: "材料随账号归集到个人文档空间。在所属案件中登记为证据后，可在对话输入区点「从资料库选择文档」直接引用。"},
+      summary: "进入案件后，在右侧「材料」栏上传图片、音频、PDF、CSV、TXT 等文件，并在「证据」栏登记证明目的、争点与核验状态；也可在左下角「演示空间与资料」选择案件后直接上传。",
+      note: "材料随空间归集到个人文档空间。在所属案件中登记为证据后，可在对话输入区点「从资料库选择文档」直接引用。"},
     {title: "选择角色开始对话",
       summary: "点击「＋ 新对话」，选择你扮演的法庭角色，其余角色由 AI 自动演绎；庭审会推进到轮到你发言或宣判时暂停。",
       note: "可选角色：审判长、原告、被告、双方代理人、证人、专家辅助人，或全部由 AI 演绎。"},
@@ -453,7 +518,7 @@ function openGuideDialog() {
   const notes = [
     ["材料引用", "轮到你发言时，点击输入区下方「从资料库选择文档」，选择本案已登记的证据即可插入《材料名称》并附带材料卡片。"],
     ["分析与检索", "支持代码分析（如核对 CSV 流水）、法条检索、类案检索与证据力评估。"],
-    ["账号与资料空间", "登录后案卷、对话与材料关联保存；个人文档空间为本地演示联动，无需第三方应用授权。"],
+    ["演示空间与资料", "打开页面即自动进入本机演示空间，无需注册或登录；案卷、对话与材料保存在本机数据库中，个人文档空间为本地演示联动，无需第三方应用授权。"],
   ];
   const closeBtn = el("button", {type: "button", class: "secondary"}, "关闭");
   const footActions = el("div", {class: "dialog-actions"}, closeBtn);
@@ -478,7 +543,7 @@ function openGuideDialog() {
         el("div", {class: "guide-notes"}, ...notes.map(([title, body]) => el("div", {class: "guide-note"},
           el("strong", {}, title), text(body))))),
       el("footer", {class: "dialog-foot"},
-        el("span", {class: "dialog-foot-note"}, state.user ? "案卷、材料与对话记录保存在当前账号" : "登录后即可创建账号并保存案卷"),
+        el("span", {class: "dialog-foot-note"}, "案卷、材料与对话记录保存在本机演示空间"),
         footActions)));
   closeBtn.addEventListener("click", () => dialog.close());
   return dialog;
@@ -612,7 +677,7 @@ async function openLibraryDialog({run, input, selectedRefs, onChange}) {
       list),
     ...extra,
     otherCount ? el("p", {class: "field-hint"},
-      "你的资料空间另有 " + otherCount + " 份其他案件的材料，可在左下角「账号与资料空间」查看；跨案材料需先上传或补交到本案后才能引用。") : null);
+      "你的资料空间另有 " + otherCount + " 份其他案件的材料，可在左下角「演示空间与资料」查看；跨案材料需先上传或补交到本案后才能引用。") : null);
   drawAvailable();
   dialog = showDialog("library-dialog",
     el("div", {class: "dialog-card wide-dialog library-card"},
@@ -622,7 +687,7 @@ async function openLibraryDialog({run, input, selectedRefs, onChange}) {
         text("仅显示当前对话可引用的已登记材料；引用会随你的发言保存为材料卡片。", "muted")),
       pickerBody,
       el("footer", {class: "dialog-foot"},
-        el("span", {class: "dialog-foot-note"}, "上传或登记新材料请前往右侧「材料」栏，或在「账号与资料空间」上传。"),
+        el("span", {class: "dialog-foot-note"}, "上传或登记新材料请前往右侧「材料」栏，或在「演示空间与资料」上传。"),
         el("div", {class: "dialog-actions"},
           button("前往案卷材料", goMaterials, "secondary"),
           button("完成", () => dialog.close(), "primary")))));
@@ -631,15 +696,15 @@ async function openLibraryDialog({run, input, selectedRefs, onChange}) {
 }
 
 async function openAccountDialog() {
-  const body = el("div", {class: "account-dialog-body"}, text("正在载入账号资料…", "muted"));
+  const body = el("div", {class: "account-dialog-body"}, text("正在载入空间资料…", "muted"));
   const closeBtn = el("button", {type: "button", class: "secondary"}, "关闭");
   const guideBtn = el("button", {type: "button", class: "quiet"}, "使用指南");
   const dialog = showDialog("account-dialog",
     el("div", {class: "dialog-card wide-dialog account-card"},
       el("header", {class: "dialog-head"},
-        el("span", {class: "eyebrow"}, "账号"),
-        el("h2", {}, "账号与资料空间"),
-        text("管理当前账号、上传资料，并查看随账号归集的案卷材料。", "muted")),
+        el("span", {class: "eyebrow"}, "个人空间"),
+        el("h2", {}, "演示空间与资料"),
+        text("查看当前演示空间、上传资料，并查看归集的案卷材料；打开页面即自动进入，无需注册或登录。", "muted")),
       body,
       el("footer", {class: "dialog-foot"},
         el("span", {class: "dialog-foot-note"}, "资料空间为本地演示联动，不读取第三方账号。"),
@@ -647,31 +712,36 @@ async function openAccountDialog() {
   closeBtn.addEventListener("click", () => dialog.close());
   guideBtn.addEventListener("click", () => { dialog.close(); openGuideDialog(); });
   try {
-    if (!state.user) throw new Error("请先登录账号。");
+    if (!state.user) throw new Error("演示空间尚未准备好，请刷新页面重试。");
     const [overview, caseList] = await Promise.all([
       api("/api/account/overview"),
       api("/api/cases").catch(() => []),
     ]);
     state.overview = overview;
     const email = overview.account?.email || state.user.email || "";
-    const initial = (email || "我").slice(0, 1).toUpperCase();
+    const guest = isGuestUser(state.user) || email.endsWith("@guest.local");
+    const displayName = guest ? "演示空间" : email;
+    const initial = guest ? "演" : (email || "我").slice(0, 1).toUpperCase();
     const counts = overview.counts || {};
     const docs = Array.isArray(overview.documents) ? overview.documents : [];
-    const logoutBtn = el("button", {type: "button", class: "danger compact"}, "退出登录");
-    logoutBtn.addEventListener("click", handler(async () => {
-      await post("/api/account/logout");
-      dialog.close();
-      state.user = state.case = state.run = state.automation = null;
-      state.overview = null;
-      showLogin();
-      showNotice("已退出登录。");
-    }));
+    let logoutBtn = null;
+    if (!guest) {
+      logoutBtn = el("button", {type: "button", class: "danger compact"}, "退出登录");
+      logoutBtn.addEventListener("click", handler(async () => {
+        await post("/api/account/logout");
+        dialog.close();
+        state.user = state.case = state.run = state.automation = null;
+        state.overview = null;
+        showLogin();
+        showNotice("已退出登录。");
+      }));
+    }
     const profile = el("section", {class: "account-profile"},
       el("span", {class: "account-avatar", "aria-hidden": "true"}, initial),
       el("div", {class: "account-profile-copy"},
-        el("strong", {}, email),
+        el("strong", {}, displayName),
         el("span", {class: "account-status"}, el("span", {class: "status-dot", "aria-hidden": "true"}),
-          "已登录 · 资料空间已同步")),
+          guest ? "本机演示空间 · 数据保存在当前本机数据库" : "已登录 · 资料空间已同步")),
       logoutBtn);
     const metric = (value, name) => el("div", {class: "doc-space-metric"},
       el("strong", {}, value === undefined || value === null ? "—" : String(value)), el("span", {}, name));
@@ -679,7 +749,7 @@ async function openAccountDialog() {
       el("div", {class: "doc-space-head"},
         el("div", {class: "doc-space-copy"},
           el("div", {class: "doc-space-title"}, el("h3", {}, "个人文档空间"), tag("演示联动", "green")),
-          text("无需连接第三方文档应用：登录账号后，本人各案卷中的材料统一归集于此；可在下方直接上传，或进入案件后在右侧「材料」栏管理。", "muted"))),
+          text("无需连接第三方文档应用：当前演示空间各案卷中的材料统一归集于此；可在下方直接上传，或进入案件后在右侧「材料」栏管理。", "muted"))),
       el("div", {class: "doc-space-stats"},
         metric(counts.cases, "案件"), metric(counts.runs, "对话"), metric(counts.materials, "已归集材料")));
     const uploadSection = el("section", {class: "doc-upload-card"});
@@ -701,7 +771,7 @@ async function openAccountDialog() {
           label("选择文件（图片 / PDF / CSV / 文本 / 音视频）",
             el("input", {name: "file", type: "file",
               accept: ".jpg,.jpeg,.png,.webp,.bmp,.pdf,.csv,.txt,.mp3,.wav,.m4a,.mp4,.webm"}))),
-        text("上传后的材料按账号归集到资料空间；在所属案件右侧「材料」栏登记为证据后，可在对话输入区「从资料库选择文档」直接引用。", "muted"));
+        text("上传后的材料按空间归集到资料空间；在所属案件右侧「材料」栏登记为证据后，可在对话输入区「从资料库选择文档」直接引用。", "muted"));
       uploadSection.append(
         el("div", {class: "doc-upload-head"},
           el("h3", {}, "上传资料"),
@@ -1489,6 +1559,7 @@ function buildChatHeader(run) {
   }));
   const tools = el("div", {class: "chat-tools"},
     selectNode,
+    button("研判助手", () => assistant?.openAsk(), "quiet assistant-inline-btn"),
     button("重命名", () => openRenameDialog(run), "quiet rename-trigger"),
     button("＋ 新对话", openNewConversationDialog, "primary"),
     button("案卷材料", toggleSidebar, "secondary"));
@@ -1505,6 +1576,7 @@ function renderEmptyCase() {
           tag(kindNames[state.case.docket.kind] || "民事争议", "green"),
           tag("还没有对话")))),
     el("div", {class: "chat-tools"},
+      button("研判助手", () => assistant?.openAsk(), "quiet assistant-inline-btn"),
       button("＋ 新对话", openNewConversationDialog, "primary"),
       button("案卷材料", toggleSidebar, "secondary")));
   const empty = el("div", {class: "empty-conversation"},
@@ -1512,7 +1584,8 @@ function renderEmptyCase() {
     el("h2", {}, "每段对话仅扮演一个角色"),
     text("选择你要扮演的法庭角色，其余角色由 AI 自动演绎。同一案件可分别开启多段不同角色的对话，并在该角色下从任意节点继续推演，形成推演分支。", "muted"),
     actions(button("开始第一段对话", openNewConversationDialog, "primary"),
-      button("编辑案件信息", () => showCaseForm(state.case), "secondary"),
+      button("研判本案", () => assistant?.openAsk(), "secondary wb-assistant-case-btn"),
+      button("编辑案件信息", () => showCaseForm(state.case), "quiet"),
       button("上传材料", () => {
         setSidebar(true);
         const drawer = main.querySelector(".upload-drawer");
@@ -1827,7 +1900,7 @@ function openNewConversationDialog() {
     checkRow("consent", "同意向模型发送案卷文本与对话记录", "案卷陈述、材料摘录与庭审记录会发送给当前配置的模型服务。", false) : null;
   const modelStatus = el("div", {class: "model-status"},
     tag(model.available ? "模型已就绪" : "模型未配置", model.available ? "green" : "amber"),
-    el("span", {}, model.available ? "当前模型 · " + model.model : "请先配置 DeepSeek API Key 或自研模型"));
+    el("span", {}, model.available ? "当前模型 · " + model.model : "请先在模型设置中启用本地开源模型或配置云端 API"));
   const dialog = el("dialog", {class: "app-dialog"});
   const submit = form("开始对话", async data => {
     if (!model.available) throw new Error("请先配置模型后再开始对话。");
@@ -2056,15 +2129,35 @@ async function showComparison(data) {
         el("h3", {}, item.title), item.changed ? tag("有变化", "amber") : null),
         el("div", {class: "compare-pair"}, describe(item.before, "原对话"), describe(item.after, "本次分支"))))));
 }
+async function ensureDemoSession() {
+  // 演示模式：无需注册或登录，首次打开自动建立一个本机演示空间；已有会话则直接沿用。
+  return await post("/api/guide/guest", {});
+}
 async function init() {
   try {
     state.config = await api("/api/config");
-    if (location.hash.startsWith("#reset=")) return showLogin(false, true);
-    state.user = await api("/api/account/me");
+    if (location.hash.startsWith("#reset=")) history.replaceState(null, "", "/");
+    state.user = await ensureDemoSession();
     await listCases();
   } catch (error) {
     showLogin();
     if (error.status !== 401) showNotice(error.message, true);
   }
 }
+window.__wsShowLogin = () => showLogin();
+modelSettings = createModelSettings({
+  getUser: () => Boolean(state.user),
+  onSaved: async () => {
+    try { state.config = await api("/api/config"); } catch {}
+    if (state.user) navigation();
+    assistant?.sync();
+  },
+});
+assistant = createAssistant({
+  getState: () => state,
+  openCase,
+  showNotice,
+  showCaseForm,
+  openSettings: () => modelSettings?.open(),
+});
 init();

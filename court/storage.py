@@ -82,6 +82,14 @@ CREATE TABLE IF NOT EXISTS court_jobs (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS court_jobs_ready ON court_jobs (status, available_at);
+CREATE TABLE IF NOT EXISTS court_guide_sessions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES court_users(id) ON DELETE CASCADE,
+    case_id TEXT REFERENCES court_cases(id) ON DELETE SET NULL,
+    state JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS court_guide_sessions_owner ON court_guide_sessions (user_id, updated_at DESC);
 """
 
 _initialized = set()

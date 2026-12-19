@@ -119,10 +119,16 @@ def chat(provider, system, body, test=False):
     messages = [{"role": "system", "content": system},
                 {"role": "user", "content": json.dumps(body, ensure_ascii=False)}]
     payload = {"model": model.strip(), "messages": messages, "stream": False}
-    if urlsplit(url).hostname == "api.deepseek.com":
+    host = urlsplit(url).hostname
+    if host == "api.deepseek.com":
         # 思考链与最终 JSON 共用输出预算；复杂案件的评议需逐项写构成要件，
         # 8192 在长思考下会被截断，提高到 16384 留足余量（模型仍只按实际生成计费）。
         payload.update(thinking={"type": "enabled"}, reasoning_effort="low", max_tokens=16384)
+        if not test:
+            payload["response_format"] = {"type": "json_object"}
+    elif host in {"localhost", "127.0.0.1", "::1"}:
+        # 本机开源模型（Ollama / LM Studio 等）：关闭思考链并要求 JSON，速度提升一个数量级。
+        payload.update(reasoning_effort="none", max_tokens=6144, temperature=0.2)
         if not test:
             payload["response_format"] = {"type": "json_object"}
     try:

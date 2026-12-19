@@ -31,9 +31,15 @@ from .workspace import MAX_UPLOAD, router as workspace_router
 from .persistent import router as persistent_router
 from .jobs import router as job_router, run_worker
 from .storage import StorageUnavailable, enabled as storage_enabled
+from . import model_settings
+from .model_settings import router as model_router
+from .guide import router as guide_router
+from .assistant import router as assistant_router
 
 ROOT = Path(__file__).resolve().parents[1]
+_PREEXISTING_MODEL_ENV = {name: os.environ.get(name) for name in model_settings._ENV_KEYS if os.environ.get(name) is not None}
 load_dotenv(ROOT / ".env")
+model_settings.apply_saved(_PREEXISTING_MODEL_ENV)
 
 
 @asynccontextmanager
@@ -59,6 +65,9 @@ app.include_router(account_router)
 app.include_router(workspace_router)
 app.include_router(persistent_router)
 app.include_router(job_router)
+app.include_router(model_router)
+app.include_router(guide_router)
+app.include_router(assistant_router)
 app.mount("/static", StaticFiles(directory=ROOT / "web"), name="web")
 
 
@@ -141,6 +150,8 @@ async def local(request: Request, call_next):
         limit = ocr.MAX_BYTES if request.url.path == "/api/ocr" else 1_500_000
         if request.url.path.startswith("/api/cases/") and request.url.path.endswith("/materials"):
             limit = MAX_UPLOAD
+        if request.url.path.startswith("/api/guide/sessions/") and request.url.path.endswith("/upload"):
+            limit = MAX_UPLOAD
         if (length and (not length.isdecimal() or len(length) > 9 or int(length) > limit)
                 or not length and request.method in {"PUT", "POST", "PATCH"} and limit != MAX_UPLOAD):
             return JSONResponse({"detail": "请检查材料大小。"}, status_code=413)
@@ -176,6 +187,12 @@ async def bad_input(request, exc):
 
 @app.get("/")
 def home():
+    # 只保留一个入口：工作台就是多智能体法庭决策系统本身。
+    return FileResponse(ROOT / "web/workspace.html")
+
+
+@app.get("/workspace")
+def workspace_page():
     return FileResponse(ROOT / "web/workspace.html")
 
 

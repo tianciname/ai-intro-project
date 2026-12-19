@@ -592,6 +592,10 @@ def main():
         s2, _, b2 = main.post(f"/api/cases/{R.case_id}/runs", {"rounds": 1})
         if R.config["model"]["available"] and R.config["model"].get("external"):
             assert s2 == 422 and ("确认" in str(b2) or "允许" in str(b2)), (s2, b2)
+        elif R.config["model"]["available"]:
+            # 已配置本地开源模型：材料不出本机，不需要外发确认，可直接开始
+            assert s2 == 201 and b2.get("id"), (s2, b2)
+            main.post(f"/api/cases/{R.case_id}/runs/{b2['id']}/cancel", {})
         else:
             assert s2 in (422, 503), (s2, b2)
         R.ok("C39", "use_model=false 与未同意外发材料均被拒")
